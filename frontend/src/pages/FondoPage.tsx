@@ -390,6 +390,7 @@ export default function FondoPage() {
         <PrintableListado
           titulo={`Fondo de trabajadores · ${comprobante.tipo === 'ingreso' ? 'Ingreso' : 'Aporte'} N° ${comprobante.id}`}
           subtitulo={new Date(comprobante.fecha).toLocaleString('es-VE')}
+          tituloFiltros="Datos del comprobante"
           filtros={
             comprobante.tipo === 'ingreso'
               ? [
@@ -400,7 +401,7 @@ export default function FondoPage() {
                 ]
               : [
                   { label: 'Trabajador', value: comprobante.socio ? `${comprobante.socio.apellido}, ${comprobante.socio.nombre} (Exp. ${comprobante.socio.codigo_socio})` : '' },
-                  { label: 'Para', value: comprobante.beneficiario ? `${comprobante.beneficiario.nombre} ${comprobante.beneficiario.apellido} (${nombreParentesco(comprobante.beneficiario.parentesco)})` : 'El mismo trabajador' },
+                  { label: 'Para', value: comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() + ` (${nombreParentesco(comprobante.beneficiario.parentesco)})` : 'El mismo trabajador' },
                   { label: 'Concepto', value: comprobante.concepto.nombre },
                   { label: 'Motivo', value: comprobante.descripcion ?? '' },
                 ]
@@ -509,7 +510,7 @@ export default function FondoPage() {
                   ]
                 : [
                     ['Trabajador', comprobante.socio ? `${comprobante.socio.apellido}, ${comprobante.socio.nombre}` : null],
-                    ['Para', comprobante.beneficiario ? `${comprobante.beneficiario.nombre} ${comprobante.beneficiario.apellido}` : 'El mismo trabajador'],
+                    ['Para', comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() : 'El mismo trabajador'],
                     ['Concepto', comprobante.concepto.nombre],
                     ['Motivo', comprobante.descripcion],
                   ]

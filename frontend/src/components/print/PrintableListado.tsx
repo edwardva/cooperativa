@@ -19,6 +19,8 @@ interface PrintableListadoProps {
   titulo: string;
   subtitulo: string;
   filtros: FiltroResumen[];
+  /** Título del bloque de filtros; en un comprobante son los datos, no filtros */
+  tituloFiltros?: string;
   columnas: string[];
   filas: string[][];
   resumenes?: ResumenImpresion[];
@@ -39,6 +41,7 @@ export const PrintableListado = ({
   titulo,
   subtitulo,
   filtros,
+  tituloFiltros = 'Filtros aplicados',
   columnas,
   filas,
   resumenes = [],
@@ -192,7 +195,7 @@ export const PrintableListado = ({
 
           <div className="mt-4">
             <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-neutral-500">
-              Filtros aplicados
+              {tituloFiltros}
             </div>
             <div className="cooperativa-print-filters">
               {filtros.length > 0 ? (
