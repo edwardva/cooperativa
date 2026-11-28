@@ -806,6 +806,8 @@ export const aperturaCuenta = async (req: Request, res: Response): Promise<void>
             saldo_nuevo_bs: Math.round(inicialBs * 100) / 100,
             concepto: 'Apertura de cuenta',
             fecha_movimiento: new Date(),
+            usuario_id: req.user!.userId,
+            caja_id: req.user!.cajaId ?? null,
           },
         });
       }
@@ -1093,6 +1095,9 @@ export const registrarMovimiento = async (req: Request, res: Response): Promise<
           concepto: datos.concepto,
           referencia: datos.referencia,
           fecha_movimiento: new Date(),
+          // Quién y desde qué caja: entra en el cuadre por caja (28/11)
+          usuario_id: req.user!.userId,
+          caja_id: req.user!.cajaId ?? null,
         },
       });
 

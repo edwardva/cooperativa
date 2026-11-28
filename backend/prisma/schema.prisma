@@ -36,6 +36,8 @@ model Usuario {
   cierres_caja       CierreCaja[]
   movimientos_boveda MovimientoBoveda[]
   audit_logs         AuditLog[]
+  movimientos_ahorro MovimientoAhorro[]
+  abonos_prestamo    AbonoPrestamo[]
 
   pagos_web_revisados PagoWeb[]
 
@@ -66,41 +68,41 @@ enum EstadoUsuario {
 // ============================================
 
 model Socio {
-  id                Int         @id @default(autoincrement())
-  codigo_socio      String      @unique @db.VarChar(20) // Expediente/Número de socio (manual, único)
-  cedula            String      @db.VarChar(11) // Sin guiones: 01234567890
-  nombre            String      @db.VarChar(100)
-  apellido          String      @db.VarChar(100)
-  sexo              Sexo? // M = Masculino, F = Femenino
-  fecha_nacimiento  DateTime?   @db.Date
-  direccion         String?     @db.Text
-  telefono          String?     @db.VarChar(100) // Aumentado para múltiples teléfonos
-  email             String?     @db.VarChar(100)
-  fecha_inscripcion DateTime    @db.Date
-  estado            EstadoSocio @default(activo)
+  id                    Int         @id @default(autoincrement())
+  codigo_socio          String      @unique @db.VarChar(20) // Expediente/Número de socio (manual, único)
+  cedula                String      @db.VarChar(11) // Sin guiones: 01234567890
+  nombre                String      @db.VarChar(100)
+  apellido              String      @db.VarChar(100)
+  sexo                  Sexo? // M = Masculino, F = Femenino
+  fecha_nacimiento      DateTime?   @db.Date
+  direccion             String?     @db.Text
+  telefono              String?     @db.VarChar(100) // Aumentado para múltiples teléfonos
+  email                 String?     @db.VarChar(100)
+  fecha_inscripcion     DateTime    @db.Date
+  estado                EstadoSocio @default(activo)
   /// Desde y hasta cuándo corren los días de suspensión; se cumplen aunque pague antes
-  suspendido_desde  DateTime?   @db.Date
-  suspendido_hasta  DateTime?   @db.Date
-  es_delegado       Boolean     @default(false)
+  suspendido_desde      DateTime?   @db.Date
+  suspendido_hasta      DateTime?   @db.Date
+  es_delegado           Boolean     @default(false)
   // OBSOLETO desde la fase 2: no se lee ni se actualiza. Si el socio también es
   // trabajador se sabe por su persona (expediente en socios_trabajadores sin
   // retirar). Queda para no perder el dato migrado; puede borrarse más adelante.
-  es_trabajador     Boolean     @default(false)
+  es_trabajador         Boolean     @default(false)
   /// Empleado de la cooperativa El Triunfo (no confundir con el trabajador de
   /// feria, que es un expediente en socios_trabajadores). Lo marca la oficina;
   /// el Fondo de Trabajadores lo usa para saber a quién le corresponde.
-  es_trabajador_triunfo Boolean @default(false)
-  ubicacion_id      Int?
+  es_trabajador_triunfo Boolean     @default(false)
+  ubicacion_id          Int?
   // Identidad de la persona (fase 2). Nulo hasta correr prisma/backfill-personas.ts
-  persona_id        Int?
-  foto_url          String?     @db.VarChar(255) // URL antigua (deprecado)
-  foto              Bytes? // Foto del socio almacenada como BLOB
-  autorizado_nombre String?     @db.VarChar(100) // Persona que autoriza al socio
-  autorizado_cedula String?     @db.VarChar(11) // Cédula del autorizado
-  codigo_social     String?     @db.VarChar(30) // Código de programas sociales
-  notas             String?     @db.Text // Historial y observaciones
-  created_at        DateTime    @default(now())
-  updated_at        DateTime    @updatedAt
+  persona_id            Int?
+  foto_url              String?     @db.VarChar(255) // URL antigua (deprecado)
+  foto                  Bytes? // Foto del socio almacenada como BLOB
+  autorizado_nombre     String?     @db.VarChar(100) // Persona que autoriza al socio
+  autorizado_cedula     String?     @db.VarChar(11) // Cédula del autorizado
+  codigo_social         String?     @db.VarChar(30) // Código de programas sociales
+  notas                 String?     @db.Text // Historial y observaciones
+  created_at            DateTime    @default(now())
+  updated_at            DateTime    @updatedAt
 
   // Relaciones
   ubicacion             Ubicacion?             @relation(fields: [ubicacion_id], references: [id])
@@ -150,11 +152,11 @@ model Beneficiario {
   updated_at             DateTime           @updatedAt
 
   // Relaciones
-  socio              Socio              @relation(fields: [socio_id], references: [id], onDelete: Cascade)
+  socio                Socio                          @relation(fields: [socio_id], references: [id], onDelete: Cascade)
   // Acuerdos de funeraria a nombre de esta persona (en la práctica, la fila "titular")
-  acuerdos_funeraria AcuerdoFuneraria[] @relation("TitularAcuerdoFuneraria")
-  acuerdo_funeraria  AcuerdoFuneraria?  @relation("BeneficiariosAcuerdoFuneraria", fields: [acuerdo_funeraria_id], references: [id], onDelete: SetNull) // OBSOLETO
-  acuerdos_salud     AcuerdoSalud[]
+  acuerdos_funeraria   AcuerdoFuneraria[]             @relation("TitularAcuerdoFuneraria")
+  acuerdo_funeraria    AcuerdoFuneraria?              @relation("BeneficiariosAcuerdoFuneraria", fields: [acuerdo_funeraria_id], references: [id], onDelete: SetNull) // OBSOLETO
+  acuerdos_salud       AcuerdoSalud[]
   // Acuerdos de funeraria en que figura como beneficiario (vigentes y retirados)
   membresias_funeraria AcuerdoFunerariaBeneficiario[]
 
@@ -536,11 +538,19 @@ model MovimientoAhorro {
   fecha_movimiento   DateTime @default(now())
   created_at         DateTime @default(now())
 
+  /// Quien lo hizo y desde que caja. Sólo los depósitos y retiros hechos
+  /// desde Ahorro: los de la colecta ya tienen su caja en la colecta (28/11)
+  usuario_id Int?
+  caja_id    Int?
+
   // Relaciones
-  cuenta CuentaAhorro @relation(fields: [cuenta_id], references: [id])
+  cuenta  CuentaAhorro @relation(fields: [cuenta_id], references: [id])
+  usuario Usuario?     @relation(fields: [usuario_id], references: [id])
+  caja    Caja?        @relation(fields: [caja_id], references: [id])
 
   @@index([cuenta_id])
   @@index([fecha_movimiento])
+  @@index([caja_id])
   @@map("movimientos_ahorro")
 }
 
@@ -591,12 +601,12 @@ model AcuerdoFuneraria {
   updated_at       DateTime  @updatedAt
 
   // Relaciones
-  beneficiario  Beneficiario          @relation("TitularAcuerdoFuneraria", fields: [beneficiario_id], references: [id], onDelete: Cascade)
+  beneficiario  Beneficiario                   @relation("TitularAcuerdoFuneraria", fields: [beneficiario_id], references: [id], onDelete: Cascade)
   // Ya no se elige en pantalla (funeraria no tiene tipos): se asigna solo y
   // se conserva porque de él sale el monto que se cobra en las colectas
-  tipo_acuerdo  TipoAcuerdoFuneraria  @relation(fields: [tipo_acuerdo_id], references: [id])
+  tipo_acuerdo  TipoAcuerdoFuneraria           @relation(fields: [tipo_acuerdo_id], references: [id])
   movimientos   MovimientoFuneraria[]
-  beneficiarios Beneficiario[]        @relation("BeneficiariosAcuerdoFuneraria") // OBSOLETO: usar `miembros`
+  beneficiarios Beneficiario[]                 @relation("BeneficiariosAcuerdoFuneraria") // OBSOLETO: usar `miembros`
   // Beneficiarios del acuerdo (máx. 8 activos y vigentes, sin contar al titular)
   miembros      AcuerdoFunerariaBeneficiario[]
 
@@ -631,12 +641,12 @@ model AcuerdoFunerariaBeneficiario {
 }
 
 model MovimientoFuneraria {
-  id               Int      @id @default(autoincrement())
+  id               Int       @id @default(autoincrement())
   acuerdo_id       Int
-  tipo_movimiento  String   @db.VarChar(20) // pago, suspension, reactivacion
-  monto_usd        Decimal  @db.Decimal(10, 2)
-  monto_bs         Decimal  @db.Decimal(10, 2)
-  tasa_cambio      Decimal  @db.Decimal(10, 4)
+  tipo_movimiento  String    @db.VarChar(20) // pago, suspension, reactivacion
+  monto_usd        Decimal   @db.Decimal(10, 2)
+  monto_bs         Decimal   @db.Decimal(10, 2)
+  tasa_cambio      Decimal   @db.Decimal(10, 4)
   semanas_pagadas  Int? // Cuántas semanas cubre este pago
   // Hasta que (ano, semana) dejo cubierto el acuerdo ESTE movimiento. Es lo que
   // sale en los reportes y en el archivo para la funeraria externa.
@@ -649,10 +659,10 @@ model MovimientoFuneraria {
   /// (nulo: quedó activo). Se ve en el historial de la colecta (10/11)
   fecha_suspension DateTime? @db.Date
   colecta_id       Int?
-  reversado        Boolean  @default(false)
-  concepto         String?  @db.Text
-  fecha_movimiento DateTime @default(now())
-  created_at       DateTime @default(now())
+  reversado        Boolean   @default(false)
+  concepto         String?   @db.Text
+  fecha_movimiento DateTime  @default(now())
+  created_at       DateTime  @default(now())
 
   // Relaciones
   acuerdo AcuerdoFuneraria @relation(fields: [acuerdo_id], references: [id])
@@ -720,12 +730,12 @@ model AcuerdoSalud {
 }
 
 model MovimientoSalud {
-  id               Int      @id @default(autoincrement())
+  id               Int       @id @default(autoincrement())
   acuerdo_id       Int
-  tipo_movimiento  String   @db.VarChar(20) // pago, suspension, reactivacion
-  monto_usd        Decimal  @db.Decimal(10, 2)
-  monto_bs         Decimal  @db.Decimal(10, 2)
-  tasa_cambio      Decimal  @db.Decimal(10, 4)
+  tipo_movimiento  String    @db.VarChar(20) // pago, suspension, reactivacion
+  monto_usd        Decimal   @db.Decimal(10, 2)
+  monto_bs         Decimal   @db.Decimal(10, 2)
+  tasa_cambio      Decimal   @db.Decimal(10, 4)
   semanas_pagadas  Int?
   // Hasta que (ano, semana) dejo cubierto el acuerdo ESTE movimiento
   ano_cobertura    Int?
@@ -735,12 +745,12 @@ model MovimientoSalud {
   /// (nulo: quedó activo). Se ve en el historial de la colecta (10/11)
   fecha_suspension DateTime? @db.Date
   colecta_id       Int?
-  reversado        Boolean  @default(false)
-  numero_recibo    String?  @db.VarChar(30)
+  reversado        Boolean   @default(false)
+  numero_recibo    String?   @db.VarChar(30)
   ubicacion_id     Int?
-  concepto         String?  @db.Text
-  fecha_movimiento DateTime @default(now())
-  created_at       DateTime @default(now())
+  concepto         String?   @db.Text
+  fecha_movimiento DateTime  @default(now())
+  created_at       DateTime  @default(now())
 
   // Relaciones
   acuerdo   AcuerdoSalud @relation(fields: [acuerdo_id], references: [id])
@@ -938,12 +948,20 @@ model AbonoPrestamo {
   fecha_abono DateTime @default(now())
   created_at  DateTime @default(now())
 
+  /// Quien lo cobró y desde que caja, para los abonos hechos desde
+  /// Préstamos. Los de la colecta tienen su caja en la colecta (28/11)
+  usuario_id Int?
+  caja_id    Int?
+
   // Relaciones
   prestamo Prestamo @relation(fields: [prestamo_id], references: [id])
+  usuario  Usuario? @relation(fields: [usuario_id], references: [id])
+  caja     Caja?    @relation(fields: [caja_id], references: [id])
 
   @@index([prestamo_id])
   @@index([fecha_abono])
   @@index([colecta_id])
+  @@index([caja_id])
   @@map("abonos_prestamo")
 }
 
@@ -1037,15 +1055,15 @@ model Colecta {
 }
 
 model DetalleColecta {
-  id            Int     @id @default(autoincrement())
+  id                     Int       @id @default(autoincrement())
   /// Suspensión del acuerdo ANTES del cobro: si el cobro lo reactivó, el
   /// reverso lo vuelve a dejar suspendido desde esa misma fecha (10/11)
   fecha_suspension_antes DateTime? @db.Date
-  colecta_id    Int
-  servicio      String  @db.VarChar(20) // ahorro, funeraria, salud, prestamo
-  referencia_id Int? // ID del acuerdo o préstamo
-  monto_usd     Decimal @db.Decimal(10, 2)
-  monto_bs      Decimal @db.Decimal(10, 2)
+  colecta_id             Int
+  servicio               String    @db.VarChar(20) // ahorro, funeraria, salud, prestamo
+  referencia_id          Int? // ID del acuerdo o préstamo
+  monto_usd              Decimal   @db.Decimal(10, 2)
+  monto_bs               Decimal   @db.Decimal(10, 2)
 
   // Cuantas semanas cubrio ESTE renglon y a que tarifa unitaria. Guardarlo aqui
   // hace el reverso exacto: hoy hay que adivinarlo buscando "el ultimo
@@ -1385,10 +1403,12 @@ model Caja {
   estado       Boolean  @default(true)
   created_at   DateTime @default(now())
 
-  ubicacion Ubicacion?   @relation(fields: [ubicacion_id], references: [id])
-  auditoria AuditLog[]
-  colectas  Colecta[]
-  cierres   CierreCaja[]
+  ubicacion          Ubicacion?         @relation(fields: [ubicacion_id], references: [id])
+  auditoria          AuditLog[]
+  colectas           Colecta[]
+  cierres            CierreCaja[]
+  movimientos_ahorro MovimientoAhorro[]
+  abonos_prestamo    AbonoPrestamo[]
 
   @@index([estado])
   @@map("cajas")

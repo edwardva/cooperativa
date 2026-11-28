@@ -1,4 +1,6 @@
 import { useAuth } from '@/hooks/useAuth'
+import { usePermissions } from '@/store/authStore'
+import { useNavigate } from 'react-router-dom'
 import { Card, CardHeader, CardContent } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { 
@@ -11,22 +13,25 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   Sparkles,
+  Shield,
+  HeartPulse,
   Loader2,
   AlertCircle,
 } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import * as dashboardService from '../services/dashboardService'
-import type { EstadisticasDashboard, ActividadReciente } from '../services/dashboardService'
+import type { EstadisticasDashboard } from '../services/dashboardService'
 
 /**
  * Página de Dashboard principal
  */
 export default function DashboardPage() {
   const { user } = useAuth()
+  const { hasPermission } = usePermissions()
+  const navigate = useNavigate()
 
   // Estados
   const [estadisticas, setEstadisticas] = useState<EstadisticasDashboard | null>(null)
-  const [actividades, setActividades] = useState<ActividadReciente[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -37,21 +42,12 @@ export default function DashboardPage() {
         setLoading(true)
         setError(null)
 
-        const [estadisticasRes, actividadesRes] = await Promise.all([
-          dashboardService.obtenerEstadisticas(),
-          dashboardService.obtenerActividadReciente(),
-        ])
+        const estadisticasRes = await dashboardService.obtenerEstadisticas()
 
         if (estadisticasRes.success) {
           setEstadisticas(estadisticasRes.data)
         } else {
           throw new Error(estadisticasRes.error?.message || 'Error al cargar estadísticas')
-        }
-
-        if (actividadesRes.success) {
-          setActividades(actividadesRes.data)
-        } else {
-          throw new Error(actividadesRes.error?.message || 'Error al cargar actividades')
         }
       } catch (err) {
         console.error('Error cargando dashboard:', err)
@@ -150,38 +146,18 @@ export default function DashboardPage() {
     }
   ]
 
-  // Formatear fecha relativa
-  const formatearFechaRelativa = (fecha: string): string => {
-    const ahora = new Date()
-    const fechaMovimiento = new Date(fecha)
-    const diffMs = ahora.getTime() - fechaMovimiento.getTime()
-    const diffMinutos = Math.floor(diffMs / 60000)
-    
-    if (diffMinutos < 1) return 'Justo ahora'
-    if (diffMinutos < 60) return `Hace ${diffMinutos} min`
-    
-    const diffHoras = Math.floor(diffMinutos / 60)
-    if (diffHoras < 24) return `Hace ${diffHoras}h`
-    
-    const diffDias = Math.floor(diffHoras / 24)
-    return `Hace ${diffDias}d`
-  }
-
-  // Formatear monto
-  const formatearMonto = (actividad: ActividadReciente): string => {
-    if (!actividad.monto) return '-'
-    const simbolo = actividad.moneda === 'USD' ? '$' : ''
-    const sufijo = actividad.moneda === 'Bs' ? ' Bs' : ''
-    return `${simbolo}${actividad.monto.toFixed(2)}${sufijo}`
-  }
-
-  // Mapeo de tipos a etiquetas legibles
-  const tipoLabels: Record<string, string> = {
-    'colecta': 'Colecta',
-    'prestamo': 'Préstamo',
-    'socio': 'Nuevo Socio',
-    'ahorro': 'Ahorro',
-  }
+  // Accesos directos. Cada uno lleva a la pantalla de su nombre y solo se
+  // muestra si el rol puede usarla, igual que el menu lateral. Registrar socio
+  // y nuevo prestamo abren directamente el formulario (?nuevo=1).
+  const acciones = [
+    { label: 'Nueva Colecta', path: '/colecta', icon: ClipboardList, modulo: 'colecta', accion: 'read' },
+    { label: 'Registrar Socio', path: '/socios?nuevo=1', icon: UserPlus, modulo: 'socios', accion: 'create' },
+    { label: 'Nuevo Préstamo', path: '/prestamos?nuevo=1', icon: FileText, modulo: 'prestamos', accion: 'create' },
+    { label: 'Ahorro', path: '/ahorro', icon: Wallet, modulo: 'ahorro', accion: 'read' },
+    { label: 'Funeraria', path: '/funeraria', icon: Shield, modulo: 'funeraria', accion: 'read' },
+    { label: 'Salud', path: '/salud', icon: HeartPulse, modulo: 'salud', accion: 'read' },
+    { label: 'Salud por Feria', path: '/salud/pago-feria', icon: HeartPulse, modulo: 'salud_feria', accion: 'read' },
+  ].filter((a) => hasPermission(a.modulo, a.accion))
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -271,67 +247,30 @@ export default function DashboardPage() {
       </div>
 
       {/* Quick Actions */}
-      <Card glass>
-        <CardHeader title="Acciones Rápidas" description="Accesos directos a las tareas más comunes" />
-        <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <Button variant="primary" size="lg" className="justify-start shadow-sm">
-              <ClipboardList className="w-5 h-5" />
-              Nueva Colecta
-            </Button>
-            <Button variant="outline" size="lg" className="justify-start bg-white/80">
-              <UserPlus className="w-5 h-5" />
-              Registrar Socio
-            </Button>
-            <Button variant="outline" size="lg" className="justify-start bg-white/80">
-              <FileText className="w-5 h-5" />
-              Nuevo Préstamo
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Recent Activity */}
-      <Card glass>
-        <CardHeader title="Actividad Reciente" description="Últimas transacciones del sistema" />
-        <CardContent>
-          {actividades.length === 0 ? (
-            <div className="text-center py-8">
-              <p className="text-gray-500">No hay actividad reciente</p>
+      {acciones.length > 0 && (
+        <Card glass>
+          <CardHeader title="Acciones Rápidas" description="Accesos directos a las tareas más comunes" />
+          <CardContent>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              {acciones.map((a, i) => {
+                const Icon = a.icon
+                return (
+                  <Button
+                    key={a.path}
+                    variant={i === 0 ? 'primary' : 'outline'}
+                    size="lg"
+                    className={i === 0 ? 'justify-start shadow-sm' : 'justify-start bg-white/80'}
+                    onClick={() => navigate(a.path)}
+                  >
+                    <Icon className="w-5 h-5" />
+                    {a.label}
+                  </Button>
+                )
+              })}
             </div>
-          ) : (
-            <div className="space-y-3">
-              {actividades.map((actividad) => (
-                <div 
-                  key={`${actividad.tipo}-${actividad.id}`}
-                  className="flex cursor-pointer items-center justify-between rounded-2xl border border-transparent p-3 transition-colors group hover:border-primary-100 hover:bg-white"
-                >
-                  <div className="flex items-center gap-4">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[linear-gradient(135deg,_rgba(255,107,28,0.14),_rgba(255,184,28,0.18))] text-sm font-semibold text-primary-700">
-                      {actividad.socio_nombre.charAt(0)}{actividad.socio_apellido.charAt(0)}
-                    </div>
-                    <div>
-                      <p className="font-medium text-neutral-900 group-hover:text-primary-600 transition-colors">
-                        {actividad.socio_nombre} {actividad.socio_apellido}
-                      </p>
-                      <p className="text-sm text-neutral-500">{tipoLabels[actividad.tipo] || actividad.tipo}</p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="font-semibold text-neutral-900 font-mono-numbers">
-                      {formatearMonto(actividad)}
-                    </p>
-                    <p className="text-sm text-neutral-500">{formatearFechaRelativa(actividad.fecha)}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-          <Button variant="ghost" className="mt-4 w-full bg-white/70">
-            Ver todas las transacciones
-          </Button>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
     </div>
   )
 }

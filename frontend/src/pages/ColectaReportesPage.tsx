@@ -24,13 +24,19 @@ import {
   Users,
   Download,
   Shield,
+  Search,
+  Clock,
+  RotateCcw,
 } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { PrintableListado } from '../components/print/PrintableListado'
 import * as colectaService from '../services/colectaService'
+import authService from '../services/authService'
+import type { Caja } from '../services/authService'
 import type {
   AsientoContable,
+  CorteCaja,
   CorteCuadre,
   ExportacionFuneraria,
   ReporteCaja,
@@ -58,6 +64,20 @@ const SERVICIOS = [
   { value: 'salud', label: 'Salud' },
 ]
 
+const hora = (fecha: string | null): string =>
+  fecha ? new Date(fecha).toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' }) : '—'
+
+const fechaHora = (fecha: string, unSoloDia: boolean): string =>
+  unSoloDia
+    ? hora(fecha)
+    : `${new Date(fecha).toLocaleDateString('es-VE')} ${hora(fecha)}`
+
+const etiquetaMovimiento: Record<string, string> = {
+  deposito_ahorro: 'Depósito ahorro',
+  retiro_ahorro: 'Retiro ahorro',
+  abono_prestamo: 'Abono préstamo',
+}
+
 const etiquetaServicio: Record<string, string> = {
   ahorro: 'Ahorro',
   funeraria: 'Funeraria',
@@ -75,6 +95,12 @@ export default function ColectaReportesPage() {
   const [hasta, setHasta] = useState(hoyISO())
   const [mes, setMes] = useState(() => hoyISO().slice(0, 7))
   const [servicio, setServicio] = useState('todos')
+  // Cuadre por caja (28/11): la cooperativa mira durante el día cuánto lleva
+  // cada caja para mover gente de una a otra, y busca quién hizo un cobro
+  const [cajas, setCajas] = useState<Caja[]>([])
+  const [cajaFiltro, setCajaFiltro] = useState<string>('')
+  const [busquedaDetalle, setBusquedaDetalle] = useState('')
+  const [actualizadoA, setActualizadoA] = useState<Date | null>(null)
 
   const [reporte, setReporte] = useState<ReportePorServicio | null>(null)
   const [caja, setCaja] = useState<ReporteCaja | null>(null)
@@ -101,8 +127,14 @@ export default function ColectaReportesPage() {
         const r = await colectaService.obtenerReportePorServicio({ ...periodo, servicio })
         if (r.success) setReporte(r.data)
       } else if (vista === 'caja') {
-        const r = await colectaService.obtenerReporteCaja(periodo)
-        if (r.success) setCaja(r.data)
+        const r = await colectaService.obtenerReporteCaja({
+          ...periodo,
+          ...(cajaFiltro ? { caja_id: cajaFiltro === 'sin' ? 'sin' : Number(cajaFiltro) } : {}),
+        })
+        if (r.success) {
+          setCaja(r.data)
+          setActualizadoA(new Date())
+        }
       } else if (vista === 'funeraria') {
         const r = await colectaService.obtenerExportacionFuneraria(periodo)
         if (r.success) setFuneraria(r.data)
@@ -117,11 +149,24 @@ export default function ColectaReportesPage() {
     } finally {
       setCargando(false)
     }
-  }, [vista, periodo, servicio])
+  }, [vista, periodo, servicio, cajaFiltro])
 
   useEffect(() => {
     void cargar()
   }, [cargar])
+
+  useEffect(() => {
+    authService.cajas().then(setCajas).catch(() => setCajas([]))
+  }, [])
+
+  // Mientras se mira el día de hoy, el cuadre de caja se refresca solo cada
+  // minuto: es para seguir en vivo cuánto lleva cada caja
+  const incluyeHoy = modoPeriodo === 'rango' ? hasta >= hoyISO() : mes === hoyISO().slice(0, 7)
+  useEffect(() => {
+    if (vista !== 'caja' || !incluyeHoy) return
+    const t = window.setInterval(() => void cargar(), 60_000)
+    return () => window.clearInterval(t)
+  }, [vista, incluyeHoy, cargar])
 
   const rango =
     modoPeriodo === 'mes' ? `mes ${mes}` : desde === hasta ? desde : `${desde} al ${hasta}`
@@ -150,6 +195,20 @@ export default function ColectaReportesPage() {
       ]),
     [reporte]
   )
+
+  const unSoloDia = modoPeriodo === 'rango' && desde === hasta
+
+  const detalleFiltrado = useMemo(() => {
+    const q = busquedaDetalle.trim().toLowerCase()
+    const filas = caja?.detalle ?? []
+    if (!q) return filas
+    return filas.filter(
+      (d) =>
+        d.codigo_socio.toLowerCase().includes(q) ||
+        d.socio.toLowerCase().includes(q) ||
+        d.colector.toLowerCase().includes(q)
+    )
+  }, [caja, busquedaDetalle])
 
   const filasAsiento = useMemo(
     () =>
@@ -243,6 +302,20 @@ export default function ColectaReportesPage() {
                 <input type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} className={controlClass} />
               </label>
             </>
+          )}
+          {vista === 'caja' && (
+            <label className="text-sm font-medium text-neutral-700">
+              <span className="mb-1.5 block">Caja</span>
+              <select value={cajaFiltro} onChange={(e) => setCajaFiltro(e.target.value)} className={controlClass}>
+                <option value="">Todas las cajas</option>
+                {cajas.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombre}
+                  </option>
+                ))}
+                <option value="sin">Sin caja (Admin)</option>
+              </select>
+            </label>
           )}
           {vista === 'servicios' && (
             <label className="text-sm font-medium text-neutral-700">
@@ -413,39 +486,124 @@ export default function ColectaReportesPage() {
       {vista === 'caja' && (
         <>
           {/*
-            Requisito 9: el cuadre se pide por oficina, por colector y por
-            canal, con el detalle de cada uno Y un consolidado general. Antes
-            habia que sumar a mano los reportes diarios de cada oficina.
+            Por caja primero (28/11): es lo que la cooperativa mira durante el
+            dia, como "Cierre caja oficina" del sistema viejo, para ver cual
+            caja esta llena y cual suave. Tocar una caja filtra todo por ella.
           */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold text-neutral-900">Por caja</h2>
+            <p className="flex items-center gap-1.5 text-xs text-neutral-500">
+              <Clock className="h-3.5 w-3.5" />
+              {actualizadoA ? `Actualizado a las ${hora(actualizadoA.toISOString())}` : '—'}
+              {incluyeHoy && ' · se actualiza solo cada minuto'}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {(caja?.por_caja ?? []).length === 0 && (
+              <Card className="p-6 text-center text-sm text-neutral-500 md:col-span-2 xl:col-span-3">
+                Ninguna caja tiene movimientos en el periodo
+              </Card>
+            )}
+            {(caja?.por_caja ?? []).map((c: CorteCaja) => {
+              const elegida = cajaFiltro === c.clave
+              return (
+                <button
+                  key={c.clave}
+                  type="button"
+                  onClick={() => setCajaFiltro(elegida ? '' : c.clave)}
+                  className={`rounded-2xl border bg-white p-5 text-left shadow-sm transition hover:border-primary-300 ${
+                    elegida ? 'border-primary-400 ring-2 ring-primary-100' : 'border-neutral-200'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="text-base font-semibold text-neutral-900">{c.nombre}</p>
+                    <span className="flex items-center gap-1 whitespace-nowrap text-xs text-neutral-500">
+                      <Clock className="h-3 w-3" />
+                      último {hora(c.ultimo_movimiento)}
+                    </span>
+                  </div>
+                  <div className="mt-3 flex items-end gap-6">
+                    <div>
+                      <p className="text-3xl font-bold tabular-nums text-neutral-900">{c.totales.personas}</p>
+                      <p className="text-xs text-neutral-500">personas atendidas</p>
+                    </div>
+                    <div>
+                      <p className="text-3xl font-bold tabular-nums text-neutral-900">
+                        {c.totales.operaciones + c.otros_movimientos}
+                      </p>
+                      <p className="text-xs text-neutral-500">movimientos</p>
+                    </div>
+                    {c.reversadas > 0 && (
+                      <div>
+                        <p className="text-3xl font-bold tabular-nums text-red-600">{c.reversadas}</p>
+                        <p className="text-xs text-red-600">reversado(s)</p>
+                      </div>
+                    )}
+                  </div>
+                  <dl className="mt-4 space-y-1 border-t border-neutral-100 pt-3 text-sm tabular-nums">
+                    <div className="flex justify-between">
+                      <dt className="text-neutral-600">Colecta ({c.totales.operaciones})</dt>
+                      <dd className="font-semibold text-neutral-900">{money(c.totales.total_bs)} Bs</dd>
+                    </div>
+                    <div className="flex justify-between text-xs text-neutral-500">
+                      <dt>Ahorro · Funeraria · Salud · Préstamo</dt>
+                      <dd>
+                        {money(c.totales.ahorro_bs)} · {money(c.totales.funeraria_bs)} · {money(c.totales.salud_bs)} ·{' '}
+                        {money(c.totales.prestamos_bs)}
+                      </dd>
+                    </div>
+                    {c.ahorro_depositos_bs > 0 && (
+                      <div className="flex justify-between">
+                        <dt className="text-neutral-600">Depósitos de ahorro</dt>
+                        <dd className="text-neutral-900">{money(c.ahorro_depositos_bs)} Bs</dd>
+                      </div>
+                    )}
+                    {c.ahorro_retiros_bs > 0 && (
+                      <div className="flex justify-between">
+                        <dt className="text-neutral-600">Retiros de ahorro</dt>
+                        <dd className="text-red-600">−{money(c.ahorro_retiros_bs)} Bs</dd>
+                      </div>
+                    )}
+                    {c.abonos_prestamo_bs > 0 && (
+                      <div className="flex justify-between">
+                        <dt className="text-neutral-600">Abonos a préstamos</dt>
+                        <dd className="text-neutral-900">{money(c.abonos_prestamo_bs)} Bs</dd>
+                      </div>
+                    )}
+                  </dl>
+                </button>
+              )
+            })}
+          </div>
+
           {caja && (
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
               {(
                 [
-                  ['Ahorro', caja.consolidado.ahorro_usd],
-                  ['Funeraria', caja.consolidado.funeraria_usd],
-                  ['Salud', caja.consolidado.salud_usd],
-                  ['Prestamos', caja.consolidado.prestamos_usd],
+                  ['Ahorro', caja.consolidado.ahorro_bs],
+                  ['Funeraria', caja.consolidado.funeraria_bs],
+                  ['Salud', caja.consolidado.salud_bs],
+                  ['Prestamos', caja.consolidado.prestamos_bs],
                 ] as const
               ).map(([titulo, monto]) => (
                 <Card key={titulo} className="p-4">
                   <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
-                    {titulo}
+                    {titulo} en colecta
                   </p>
-                  <p className="mt-1.5 text-2xl font-bold tabular-nums text-neutral-900">
-                    ${money(monto)}
-                  </p>
+                  <p className="mt-1.5 text-xl font-bold tabular-nums text-neutral-900">{money(monto)} Bs</p>
                 </Card>
               ))}
               <Card className="border-primary-200 bg-primary-50/60 p-4">
                 <p className="text-xs font-semibold uppercase tracking-wide text-primary-700">
-                  Consolidado
+                  Consolidado colecta
                 </p>
-                <p className="mt-1.5 text-2xl font-bold tabular-nums text-primary-900">
-                  ${money(caja.consolidado.total_usd)}
+                <p className="mt-1.5 text-xl font-bold tabular-nums text-primary-900">
+                  {money(caja.consolidado.total_bs)} Bs
                 </p>
                 <p className="flex items-center gap-1 text-xs tabular-nums text-primary-700">
                   <Users className="h-3 w-3" />
-                  {caja.consolidado.personas} persona(s) · {caja.consolidado.operaciones} operacion(es)
+                  {caja.consolidado.personas} persona(s) · {caja.consolidado.operaciones} cobro(s) · $
+                  {money(caja.consolidado.total_usd)}
                 </p>
               </Card>
             </div>
@@ -454,8 +612,8 @@ export default function ColectaReportesPage() {
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {(
               [
-                ['Por oficina', caja?.por_oficina ?? []],
-                ['Por colector', caja?.por_colector ?? []],
+                ['Por cajero', caja?.por_colector ?? []],
+                ['Por sector del socio', caja?.por_oficina ?? []],
                 ['Por canal', caja?.por_canal ?? []],
               ] as const
             ).map(([titulo, cortes]) => (
@@ -463,7 +621,7 @@ export default function ColectaReportesPage() {
                 <div className="border-b border-neutral-200 bg-neutral-50 px-4 py-2.5">
                   <h3 className="text-sm font-semibold text-neutral-800">{titulo}</h3>
                 </div>
-                <div className="divide-y divide-neutral-100">
+                <div className="max-h-72 divide-y divide-neutral-100 overflow-y-auto">
                   {cortes.length === 0 && (
                     <p className="px-4 py-6 text-center text-sm text-neutral-400">Sin movimientos</p>
                   )}
@@ -472,16 +630,14 @@ export default function ColectaReportesPage() {
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium text-neutral-900">{corte.nombre}</p>
                         <p className="text-xs tabular-nums text-neutral-500">
-                          {corte.totales.personas} persona(s) · {corte.totales.operaciones} op.
+                          {corte.totales.personas} persona(s) · {corte.totales.operaciones} cobro(s)
                         </p>
                       </div>
                       <div className="text-right">
                         <p className="text-sm font-semibold tabular-nums text-neutral-900">
-                          ${money(corte.totales.total_usd)}
-                        </p>
-                        <p className="text-xs tabular-nums text-neutral-500">
                           {money(corte.totales.total_bs)} Bs
                         </p>
+                        <p className="text-xs tabular-nums text-neutral-500">${money(corte.totales.total_usd)}</p>
                       </div>
                     </div>
                   ))}
@@ -490,71 +646,96 @@ export default function ColectaReportesPage() {
             ))}
           </div>
 
-          {/* Detalle CON NOMBRES: el cliente lo pidio para poder rastrear
-              diferencias sin cruzar contra otro listado */}
+          {/* Detalle CON NOMBRES, caja, cajero y hora: para ubicar quien hizo
+              un cobro cuando el socio reclama, y ver los reversos */}
           <Card padding="none" className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 px-4 py-3">
+              <h3 className="text-sm font-semibold text-neutral-800">
+                Cobros de colecta ({detalleFiltrado.length})
+              </h3>
+              <div className="relative w-full sm:w-80">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+                <input
+                  value={busquedaDetalle}
+                  onChange={(e) => setBusquedaDetalle(e.target.value)}
+                  placeholder="Buscar expediente, socio o cajero"
+                  className="h-10 w-full rounded-lg border border-neutral-200 bg-white pl-9 pr-3 text-sm outline-none focus:border-primary-400 focus:ring-2 focus:ring-primary-100"
+                />
+              </div>
+            </div>
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-neutral-200">
                 <thead className="bg-neutral-50">
                   <tr className="text-xs font-medium uppercase tracking-wider text-neutral-500">
-                    <th className="px-4 py-3 text-left">Fecha</th>
-                    <th className="px-4 py-3 text-left">Colecta</th>
-                    <th className="px-4 py-3 text-left">Expediente</th>
-                    <th className="px-4 py-3 text-left">Socio</th>
-                    <th className="px-4 py-3 text-left">Oficina</th>
-                    <th className="px-4 py-3 text-left">Colector</th>
-                    <th className="px-4 py-3 text-left">Canal</th>
-                    <th className="px-4 py-3 text-center">Sem.</th>
-                    <th className="px-4 py-3 text-right">USD</th>
-                    <th className="px-4 py-3 text-right">Bs</th>
+                    <th className="px-3 py-3 text-left">{unSoloDia ? 'Hora' : 'Fecha'}</th>
+                    <th className="px-3 py-3 text-left">Colecta</th>
+                    <th className="px-3 py-3 text-left">Caja</th>
+                    <th className="px-3 py-3 text-left">Cajero</th>
+                    <th className="px-3 py-3 text-left">Expediente</th>
+                    <th className="px-3 py-3 text-left">Socio</th>
+                    <th className="px-3 py-3 text-right">Ahorro</th>
+                    <th className="px-3 py-3 text-right">Funeraria</th>
+                    <th className="px-3 py-3 text-right">Salud</th>
+                    <th className="px-3 py-3 text-right">Préstamo</th>
+                    <th className="px-3 py-3 text-right">Total Bs</th>
+                    <th className="px-3 py-3 text-left">Estado</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 bg-white">
-                  {cargando ? (
+                  {cargando && !caja ? (
                     <tr>
-                      <td colSpan={10} className="px-6 py-12 text-center">
+                      <td colSpan={12} className="px-6 py-12 text-center">
                         <div className="flex items-center justify-center gap-2 text-neutral-500">
                           <Loader2 className="h-5 w-5 animate-spin" />
                           <span>Generando...</span>
                         </div>
                       </td>
                     </tr>
-                  ) : !caja || caja.detalle.length === 0 ? (
+                  ) : detalleFiltrado.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="px-6 py-12 text-center text-neutral-500">
+                      <td colSpan={12} className="px-6 py-12 text-center text-neutral-500">
                         No hay cobros en el periodo seleccionado
                       </td>
                     </tr>
                   ) : (
-                    caja.detalle.map((d) => (
-                      <tr key={d.colecta_id} className="hover:bg-neutral-50">
-                        <td className="whitespace-nowrap px-4 py-2.5 text-sm text-neutral-600">
-                          {new Date(d.fecha).toLocaleDateString('es-VE')}
+                    detalleFiltrado.map((d) => (
+                      <tr
+                        key={d.colecta_id}
+                        className={d.reversada ? 'bg-red-50/40 text-neutral-400' : 'hover:bg-neutral-50'}
+                      >
+                        <td className="whitespace-nowrap px-3 py-2.5 text-sm tabular-nums">
+                          {fechaHora(d.fecha, unSoloDia)}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-sm text-neutral-700">
-                          #{d.colecta_id}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-sm text-neutral-700">
-                          {d.codigo_socio}
-                        </td>
-                        <td className="px-4 py-2.5 text-sm text-neutral-900">{d.socio}</td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-sm text-neutral-600">
-                          {d.oficina ?? '—'}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-sm text-neutral-600">
-                          {d.colector}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-sm text-neutral-600">
-                          {d.canal === 'digital' ? 'Cajero digital' : 'Presencial'}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-center text-sm tabular-nums text-neutral-600">
-                          {d.semanas}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-right text-sm font-medium tabular-nums text-neutral-900">
-                          {money(d.monto_usd)}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-right text-sm tabular-nums text-neutral-600">
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-sm">#{d.colecta_id}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-sm">{d.caja ?? 'Sin caja'}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-sm">{d.colector}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-sm">{d.codigo_socio}</td>
+                        <td className={`px-3 py-2.5 text-sm ${d.reversada ? '' : 'text-neutral-900'}`}>{d.socio}</td>
+                        {[d.ahorro_bs, d.funeraria_bs, d.salud_bs, d.prestamo_bs].map((m, i) => (
+                          <td key={i} className="whitespace-nowrap px-3 py-2.5 text-right text-sm tabular-nums">
+                            {m ? money(m) : '—'}
+                          </td>
+                        ))}
+                        <td
+                          className={`whitespace-nowrap px-3 py-2.5 text-right text-sm font-semibold tabular-nums ${
+                            d.reversada ? 'line-through' : 'text-neutral-900'
+                          }`}
+                        >
                           {money(d.monto_bs)}
+                        </td>
+                        <td className="px-3 py-2.5 text-sm">
+                          {d.reversada ? (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700"
+                              title={d.motivo_reverso ?? undefined}
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              Reversada{d.reversada_por ? ` por ${d.reversada_por}` : ''}
+                              {d.fecha_reverso ? ` · ${hora(d.fecha_reverso)}` : ''}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-emerald-700">Cobrada</span>
+                          )}
                         </td>
                       </tr>
                     ))
@@ -564,31 +745,99 @@ export default function ColectaReportesPage() {
             </div>
           </Card>
 
+          {/* Lo que paso por caja fuera de la colecta */}
+          {(caja?.otros_movimientos ?? []).length > 0 && (
+            <Card padding="none" className="overflow-hidden">
+              <div className="border-b border-neutral-200 px-4 py-3">
+                <h3 className="text-sm font-semibold text-neutral-800">
+                  Ahorro y préstamos fuera de la colecta ({caja?.otros_movimientos.length})
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="min-w-full divide-y divide-neutral-200">
+                  <thead className="bg-neutral-50">
+                    <tr className="text-xs font-medium uppercase tracking-wider text-neutral-500">
+                      <th className="px-3 py-3 text-left">{unSoloDia ? 'Hora' : 'Fecha'}</th>
+                      <th className="px-3 py-3 text-left">Movimiento</th>
+                      <th className="px-3 py-3 text-left">Caja</th>
+                      <th className="px-3 py-3 text-left">Usuario</th>
+                      <th className="px-3 py-3 text-left">Expediente</th>
+                      <th className="px-3 py-3 text-left">Socio</th>
+                      <th className="px-3 py-3 text-left">Cuenta / préstamo</th>
+                      <th className="px-3 py-3 text-right">Bs</th>
+                      <th className="px-3 py-3 text-right">USD</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-100 bg-white">
+                    {(caja?.otros_movimientos ?? []).map((m) => (
+                      <tr key={m.clave} className={m.reversado ? 'bg-red-50/40 text-neutral-400' : 'hover:bg-neutral-50'}>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-sm tabular-nums">{fechaHora(m.fecha, unSoloDia)}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-sm">
+                          {etiquetaMovimiento[m.tipo]}
+                          {m.reversado && <span className="ml-1 text-xs text-red-600">(reversado)</span>}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-sm">{m.caja ?? 'Sin caja'}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-sm">{m.usuario ?? '—'}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-sm">{m.codigo_socio}</td>
+                        <td className="px-3 py-2.5 text-sm">{m.socio}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-sm">{m.referencia}</td>
+                        <td
+                          className={`whitespace-nowrap px-3 py-2.5 text-right text-sm font-semibold tabular-nums ${
+                            m.tipo === 'retiro_ahorro' ? 'text-red-600' : 'text-neutral-900'
+                          }`}
+                        >
+                          {m.tipo === 'retiro_ahorro' ? '−' : ''}
+                          {money(m.monto_bs)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm tabular-nums">{money(m.monto_usd)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
+
           <PrintableListado
-
             vistaPrevia={vistaPrevia}
-
             onCerrarVistaPrevia={() => setVistaPrevia(false)}
             titulo="Cuadre de caja"
             subtitulo={`Consolidado del ${rango}`}
-            filtros={[{ label: 'Periodo', value: rango }]}
-            resumenes={[
-              { label: 'Personas', value: String(caja?.consolidado.personas ?? 0) },
-              { label: 'Operaciones', value: String(caja?.consolidado.operaciones ?? 0) },
-              { label: 'Total USD', value: `$${money(caja?.consolidado.total_usd ?? 0)}` },
-              { label: 'Total Bs', value: money(caja?.consolidado.total_bs ?? 0) },
+            filtros={[
+              { label: 'Periodo', value: rango },
+              {
+                label: 'Caja',
+                value:
+                  cajaFiltro === ''
+                    ? 'Todas'
+                    : cajaFiltro === 'sin'
+                      ? 'Sin caja (Admin)'
+                      : (cajas.find((c) => String(c.id) === cajaFiltro)?.nombre ?? cajaFiltro),
+              },
             ]}
-            columnas={['Fecha', 'Colecta', 'Expediente', 'Socio', 'Oficina', 'Colector', 'USD', 'Bs']}
+            resumenes={[
+              ...(caja?.por_caja ?? []).map((c) => ({
+                label: c.nombre,
+                value: `${c.totales.personas} pers. · ${money(c.totales.total_bs)} Bs`,
+              })),
+              { label: 'Personas', value: String(caja?.consolidado.personas ?? 0) },
+              { label: 'Total colecta Bs', value: money(caja?.consolidado.total_bs ?? 0) },
+            ]}
+            columnas={[unSoloDia ? 'Hora' : 'Fecha', 'Colecta', 'Caja', 'Cajero', 'Expediente', 'Socio', 'Ahorro', 'Funeraria', 'Salud', 'Préstamo', 'Total Bs', 'Estado']}
             columnasMayusculas={['Socio']}
-            filas={(caja?.detalle ?? []).map((d) => [
-              new Date(d.fecha).toLocaleDateString('es-VE'),
+            filas={detalleFiltrado.map((d) => [
+              fechaHora(d.fecha, unSoloDia),
               String(d.colecta_id),
+              d.caja ?? 'Sin caja',
+              d.colector,
               d.codigo_socio,
               d.socio,
-              d.oficina ?? '—',
-              d.colector,
-              money(d.monto_usd),
+              money(d.ahorro_bs),
+              money(d.funeraria_bs),
+              money(d.salud_bs),
+              money(d.prestamo_bs),
               money(d.monto_bs),
+              d.reversada ? 'Reversada' : 'Cobrada',
             ])}
           />
         </>

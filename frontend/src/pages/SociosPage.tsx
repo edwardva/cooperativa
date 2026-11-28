@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Contact,
@@ -1165,71 +1166,91 @@ export const SociosPage = () => {
       <section className="grid grid-cols-1 gap-5">
         <div className="space-y-4">
           <Card className="border-neutral-200">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3 lg:grid-cols-6">
-              <div className="relative md:col-span-2">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-                <input
-                  value={busqueda}
-                  onChange={(e) => { setBusqueda(e.target.value); setPaginaActual(1) }}
-                  placeholder="Buscar por expediente, cedula, nombre o telefono"
-                  className="w-full rounded-xl border border-neutral-200 bg-white py-2.5 pl-10 pr-3 text-sm text-neutral-800 outline-none transition focus:border-primary-400 focus:ring-2 focus:ring-primary-100"
-                />
+            {/* Fila 1: buscador y selectores, todos de la misma altura.
+                Fila 2: los filtros de casilla como botones que se encienden. */}
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-12">
+                <div className="relative md:col-span-2 lg:col-span-6">
+                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+                  <input
+                    value={busqueda}
+                    onChange={(e) => { setBusqueda(e.target.value); setPaginaActual(1) }}
+                    placeholder="Buscar por expediente, cédula, nombre o teléfono"
+                    className="h-11 w-full rounded-xl border border-neutral-200 bg-white pl-10 pr-3 text-sm text-neutral-800 outline-none transition focus:border-primary-400 focus:ring-2 focus:ring-primary-100"
+                  />
+                </div>
+
+                <div className="relative lg:col-span-3">
+                  <Filter className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+                  <select
+                    value={filtroEstado}
+                    onChange={(e) => { setFiltroEstado(e.target.value); setPaginaActual(1) }}
+                    className="h-11 w-full appearance-none truncate rounded-xl border border-neutral-200 bg-white pl-10 pr-9 text-sm text-neutral-800 outline-none transition focus:border-primary-400 focus:ring-2 focus:ring-primary-100"
+                  >
+                    <option value="">Todos los estados</option>
+                    <option value="activo">Activo</option>
+                    <option value="suspendido">Suspendido</option>
+                    <option value="retirado">Retirado</option>
+                    <option value="invalido">Inválido</option>
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+                </div>
+
+                <div className="relative lg:col-span-3">
+                  <MapPin className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+                  <select
+                    value={filtroUbicacion}
+                    onChange={(e) => { setFiltroUbicacion(e.target.value); setPaginaActual(1) }}
+                    className="h-11 w-full appearance-none truncate rounded-xl border border-neutral-200 bg-white pl-10 pr-9 text-sm text-neutral-800 outline-none transition focus:border-primary-400 focus:ring-2 focus:ring-primary-100"
+                  >
+                    <option value="">Todos los sectores y ferias</option>
+                    {(['sector', 'feria'] as const).map((tipo) => (
+                      <optgroup key={tipo} label={tipo === 'sector' ? 'Sectores' : 'Ferias'}>
+                        {ubicaciones.filter((u) => u.tipo === tipo).map((ubicacion) => (
+                          <option key={ubicacion.id} value={ubicacion.id}>
+                            {nombreFeria(ubicacion)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+                </div>
               </div>
 
-              <div className="relative">
-                <Filter className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-                <select
-                  value={filtroEstado}
-                  onChange={(e) => { setFiltroEstado(e.target.value); setPaginaActual(1) }}
-                  className="w-full appearance-none rounded-xl border border-neutral-200 bg-white py-2.5 pl-10 pr-3 text-sm text-neutral-800 outline-none transition focus:border-primary-400 focus:ring-2 focus:ring-primary-100"
+              <div className="flex flex-wrap items-center gap-3">
+                <label
+                  className={`inline-flex h-10 cursor-pointer select-none items-center gap-2.5 whitespace-nowrap rounded-full border px-4 text-sm font-medium transition ${
+                    filtroDelegado
+                      ? 'border-primary-300 bg-primary-50 text-primary-800'
+                      : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300'
+                  }`}
                 >
-                  <option value="">Todos los estados</option>
-                  <option value="activo">Activo</option>
-                  <option value="suspendido">Suspendido</option>
-                  <option value="retirado">Retirado</option>
-                  <option value="invalido">Inválido</option>
-                </select>
-              </div>
+                  <input
+                    type="checkbox"
+                    checked={filtroDelegado}
+                    onChange={(e) => { setFiltroDelegado(e.target.checked); setPaginaActual(1) }}
+                    className="h-4 w-4 rounded border-neutral-300 text-primary-600 focus:ring-primary-200"
+                  />
+                  Sólo delegados
+                </label>
 
-              <div className="relative">
-                <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-                <select
-                  value={filtroUbicacion}
-                  onChange={(e) => { setFiltroUbicacion(e.target.value); setPaginaActual(1) }}
-                  className="w-full appearance-none rounded-xl border border-neutral-200 bg-white py-2.5 pl-10 pr-3 text-sm text-neutral-800 outline-none transition focus:border-primary-400 focus:ring-2 focus:ring-primary-100"
+                <label
+                  className={`inline-flex h-10 cursor-pointer select-none items-center gap-2.5 whitespace-nowrap rounded-full border px-4 text-sm font-medium transition ${
+                    filtroTriunfo
+                      ? 'border-amber-300 bg-amber-100 text-amber-900'
+                      : 'border-amber-200 bg-amber-50/60 text-amber-900 hover:border-amber-300'
+                  }`}
                 >
-                  <option value="">Todos los sectores y ferias</option>
-                  {(['sector', 'feria'] as const).map((tipo) => (
-                    <optgroup key={tipo} label={tipo === 'sector' ? 'Sectores' : 'Ferias'}>
-                      {ubicaciones.filter((u) => u.tipo === tipo).map((ubicacion) => (
-                        <option key={ubicacion.id} value={ubicacion.id}>
-                          {nombreFeria(ubicacion)}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
+                  <input
+                    type="checkbox"
+                    checked={filtroTriunfo}
+                    onChange={(e) => { setFiltroTriunfo(e.target.checked); setPaginaActual(1) }}
+                    className="h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-200"
+                  />
+                  Sólo trabajadores El Triunfo
+                </label>
               </div>
-
-              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-neutral-200 bg-white px-3 py-2.5 text-sm text-neutral-800">
-                <input
-                  type="checkbox"
-                  checked={filtroDelegado}
-                  onChange={(e) => { setFiltroDelegado(e.target.checked); setPaginaActual(1) }}
-                  className="h-4 w-4 rounded border-neutral-300 text-primary-600 focus:ring-primary-200"
-                />
-                Sólo delegados
-              </label>
-
-              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2.5 text-sm text-amber-900">
-                <input
-                  type="checkbox"
-                  checked={filtroTriunfo}
-                  onChange={(e) => { setFiltroTriunfo(e.target.checked); setPaginaActual(1) }}
-                  className="h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-200"
-                />
-                Sólo trabajadores El Triunfo
-              </label>
             </div>
           </Card>
 
