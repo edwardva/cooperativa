@@ -406,7 +406,8 @@ export default function FondoPage() {
                   { label: 'Motivo', value: comprobante.descripcion ?? '' },
                 ]
           }
-          columnas={comprobante.tipo === 'ingreso' ? ['Monto Bs', 'Referencia $'] : ['Gasto total Bs', 'Cubre el fondo', 'Fondo Bs', 'A cargo del trabajador Bs', 'Referencia $']}
+          // Sin "A cargo del trabajador" (28/11): el comprobante es del dinero que sale del fondo
+          columnas={comprobante.tipo === 'ingreso' ? ['Monto Bs', 'Referencia $'] : ['Gasto total Bs', 'Cubre el fondo', 'Entrega el fondo Bs', 'Referencia $']}
           filas={[
             comprobante.tipo === 'ingreso'
               ? [`Bs ${money(comprobante.monto_bs)}`, `$${money(comprobante.monto_usd)}`]
@@ -414,14 +415,25 @@ export default function FondoPage() {
                   `Bs ${money(comprobante.gasto_total_bs)}`,
                   `${money(comprobante.porcentaje)} %`,
                   `Bs ${money(comprobante.monto_bs)}`,
-                  `Bs ${money(comprobante.a_cargo_socio_bs)}`,
                   `$${money(comprobante.monto_usd)}`,
                 ],
           ]}
-          nota="Firma: ______________________      Entregado por (caja): ______________________"
           vistaPrevia={vistaPrevia}
           onCerrarVistaPrevia={cerrarVistaPrevia}
-        />
+        >
+          {/* Firmas centradas sobre su línea, como el recibo de ahorro (28/11) */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '64px', marginTop: '56px', padding: '0 32px' }}>
+            {(comprobante.tipo === 'ingreso'
+              ? [{ etiqueta: 'Entregado por', cedula: true }, { etiqueta: 'Recibido por (Caja)', cedula: false }]
+              : [{ etiqueta: 'Firma del Trabajador', cedula: true }, { etiqueta: 'Entregado por (Caja)', cedula: false }]
+            ).map((f) => (
+              <div key={f.etiqueta} style={{ textAlign: 'center', fontSize: '12px' }}>
+                <div style={{ borderTop: '1px solid #111827', paddingTop: '6px', fontWeight: 600 }}>{f.etiqueta}</div>
+                {f.cedula && <div style={{ marginTop: '8px' }}>C.I.: ____________________</div>}
+              </div>
+            ))}
+          </div>
+        </PrintableListado>
       ) : (
         <PrintableListado
           titulo="Fondo de los trabajadores de El Triunfo"
