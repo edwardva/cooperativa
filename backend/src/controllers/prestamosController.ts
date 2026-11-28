@@ -886,6 +886,9 @@ export const registrarAbono = async (req: Request, res: Response): Promise<void>
           aplicado_mora_usd: reparto.mora,
           aplicado_mora_bs: redondear(reparto.mora * tasa),
           concepto: validacion.data.concepto ?? 'Abono a préstamo',
+          // Quién y desde qué caja: entra en el cuadre por caja (28/11)
+          usuario_id: req.user!.userId,
+          caja_id: req.user!.cajaId ?? null,
         },
       });
 

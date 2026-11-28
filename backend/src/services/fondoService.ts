@@ -107,9 +107,12 @@ export const registrarIngreso = async (
 };
 
 /**
- * Una ayuda del fondo. Con el gasto total y el porcentaje del concepto se
- * calcula lo que pone el fondo y lo que pone el trabajador. El porcentaje se
- * puede ajustar en el momento (el cajero decide si aplica).
+ * Un aporte del fondo. Con el gasto total y el porcentaje del concepto se
+ * calcula lo que pone el fondo y lo que pone el trabajador.
+ *
+ * El porcentaje es SIEMPRE el del concepto (28/11): antes el cajero podía
+ * escribir otro, y la cooperativa pidió quitarlo porque cada quien busca
+ * sacar lo máximo del fondo. Sólo para trabajadores de El Triunfo.
  */
 export const registrarEgreso = async (
   tx: Tx,
@@ -118,7 +121,6 @@ export const registrarEgreso = async (
     socioId: number;
     beneficiarioId?: number | null;
     gastoTotalBs: number;
-    porcentaje?: number | null;
     descripcion: string;
     usuarioId: number;
   }
@@ -127,9 +129,17 @@ export const registrarEgreso = async (
   if (!concepto || concepto.tipo !== 'egreso' || !concepto.activo) {
     throw new BadRequestError('Elija un concepto de gasto activo');
   }
-  const socio = await tx.socio.findUnique({ where: { id: datos.socioId }, select: { id: true, estado: true, codigo_socio: true } });
+  const socio = await tx.socio.findUnique({
+    where: { id: datos.socioId },
+    select: { id: true, estado: true, codigo_socio: true, es_trabajador_triunfo: true },
+  });
   if (!socio) throw new NotFoundError('Socio no encontrado');
   if (socio.estado === 'retirado') throw new BadRequestError(`El socio ${socio.codigo_socio} está retirado`);
+  if (!socio.es_trabajador_triunfo) {
+    throw new BadRequestError(
+      `El socio ${socio.codigo_socio} no está marcado como trabajador de El Triunfo en su ficha; el fondo sólo da aportes a sus trabajadores`
+    );
+  }
 
   if (datos.beneficiarioId) {
     const b = await tx.fondoBeneficiario.findUnique({ where: { id: datos.beneficiarioId } });
@@ -138,9 +148,9 @@ export const registrarEgreso = async (
     }
   }
   if (!(datos.gastoTotalBs > 0)) throw new BadRequestError('Indique el monto total del gasto en bolívares');
-  if (!datos.descripcion?.trim()) throw new BadRequestError('Escriba el motivo de la ayuda');
+  if (!datos.descripcion?.trim()) throw new BadRequestError('Escriba el motivo del aporte');
 
-  const porcentaje = datos.porcentaje ?? (concepto.porcentaje !== null ? Number(concepto.porcentaje) : 100);
+  const porcentaje = concepto.porcentaje !== null ? Number(concepto.porcentaje) : 100;
   if (porcentaje <= 0 || porcentaje > 100) throw new BadRequestError('El porcentaje debe estar entre 1 y 100');
 
   const montoFondo = redondear((datos.gastoTotalBs * porcentaje) / 100);
@@ -150,7 +160,7 @@ export const registrarEgreso = async (
   const { saldo_bs } = await saldoDelFondo(tx);
   if (montoFondo > saldo_bs) {
     throw new BadRequestError(
-      `El fondo no alcanza: tiene Bs ${saldo_bs.toLocaleString('es-VE', { minimumFractionDigits: 2 })} y la ayuda es de Bs ${montoFondo.toLocaleString('es-VE', { minimumFractionDigits: 2 })}`
+      `El fondo no alcanza: tiene Bs ${saldo_bs.toLocaleString('es-VE', { minimumFractionDigits: 2 })} y el aporte es de Bs ${montoFondo.toLocaleString('es-VE', { minimumFractionDigits: 2 })}`
     );
   }
 

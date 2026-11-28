@@ -97,7 +97,6 @@ export const registrarEgreso = async (d: {
   socio_id: number
   beneficiario_id?: number | null
   gasto_total_bs: number
-  porcentaje?: number | null
   descripcion: string
 }) => datos<MovimientoFondo>(await apiClient.post('/fondo/egresos', d))
 

@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   DollarSign,
   Search,
@@ -235,6 +236,16 @@ export default function PrestamosPage() {
     setErrorForm('')
     setModalNuevo(true)
   }
+
+  // "Nuevo Préstamo" desde el Dashboard llega con ?nuevo=1. Se espera a que
+  // carguen los tipos para que el formulario abra con el primero elegido.
+  const [searchParams, setSearchParams] = useSearchParams()
+  useEffect(() => {
+    if (searchParams.get('nuevo') !== '1' || tipos.length === 0) return
+    if (puedeOtorgar) abrirNuevo()
+    setSearchParams({}, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, tipos])
 
   const otorgar = async () => {
     if (!socioElegido) {

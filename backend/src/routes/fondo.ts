@@ -137,8 +137,19 @@ const datosBeneficiario = (d: Partial<z.infer<typeof beneficiarioSchema>>) => ({
 router.post('/beneficiarios', authorize('fondo', 'create'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const d = cuerpo(beneficiarioSchema, req);
-    const socio = await prisma.socio.findUnique({ where: { id: d.socio_id }, select: { id: true } });
+    const socio = await prisma.socio.findUnique({
+      where: { id: d.socio_id },
+      select: { id: true, codigo_socio: true, estado: true, es_trabajador_triunfo: true },
+    });
     if (!socio) throw new NotFoundError('Socio no encontrado');
+    // Sólo los trabajadores de El Triunfo tienen fondo (observación del 28/11):
+    // la marca es la de la ficha del socio, la misma que usa el resto del fondo.
+    if (socio.estado === 'retirado') throw new BadRequestError(`El socio ${socio.codigo_socio} está retirado`);
+    if (!socio.es_trabajador_triunfo) {
+      throw new BadRequestError(
+        `El socio ${socio.codigo_socio} no está marcado como trabajador de El Triunfo en su ficha; sólo los trabajadores pueden tener familiares en el fondo`
+      );
+    }
     // Un mismo familiar puede estar en el fondo de dos trabajadores, pero no dos veces en el mismo
     if (d.cedula) {
       const repetido = await prisma.fondoBeneficiario.findFirst({ where: { socio_id: d.socio_id, cedula: d.cedula, activo: true } });
@@ -161,11 +172,22 @@ router.put('/beneficiarios/:id', authorize('fondo', 'update'), async (req: Reque
   try {
     const id = Number(req.params.id);
     const d = cuerpo(beneficiarioSchema.omit({ socio_id: true }).partial(), req);
-    const previo = await prisma.fondoBeneficiario.findUnique({ where: { id } });
+    const previo = await prisma.fondoBeneficiario.findUnique({
+      where: { id },
+      include: { socio: { select: { codigo_socio: true, estado: true, es_trabajador_triunfo: true } } },
+    });
     if (!previo) throw new NotFoundError('Familiar no encontrado');
+    // Igual que al agregarlo: sólo se mantienen los familiares de un trabajador
+    // de El Triunfo. Para uno que no lo es, sólo queda quitarlo.
+    if (previo.socio.estado === 'retirado' || !previo.socio.es_trabajador_triunfo) {
+      throw new BadRequestError(
+        `El socio ${previo.socio.codigo_socio} no es trabajador de El Triunfo: sus familiares no se pueden modificar en el fondo, sólo quitar`
+      );
+    }
+    const { socio: _socio, ...antes } = previo;
     const b = await prisma.$transaction(async (tx) => {
       const actualizado = await tx.fondoBeneficiario.update({ where: { id }, data: datosBeneficiario(d) });
-      await registrarAuditoria(tx, { req, accion: 'ACTUALIZAR', modulo: 'fondo_beneficiarios', registro_id: id, antes: previo, despues: actualizado });
+      await registrarAuditoria(tx, { req, accion: 'ACTUALIZAR', modulo: 'fondo_beneficiarios', registro_id: id, antes, despues: actualizado });
       return actualizado;
     });
     res.json({ success: true, data: b });
@@ -268,8 +290,8 @@ const egresoSchema = z.object({
   socio_id: z.number().int().positive(),
   beneficiario_id: z.number().int().positive().optional().nullable(),
   gasto_total_bs: z.number().positive('El monto del gasto debe ser mayor que cero'),
-  porcentaje: z.number().min(1).max(100).optional().nullable(),
-  descripcion: z.string().trim().min(3, 'Escriba el motivo de la ayuda').max(1000),
+  // Sin porcentaje: el que vale es el del concepto (28/11)
+  descripcion: z.string().trim().min(3, 'Escriba el motivo del aporte').max(1000),
 });
 
 router.post('/egresos', authorize('fondo', 'create'), async (req: Request, res: Response, next: NextFunction) => {
@@ -281,7 +303,6 @@ router.post('/egresos', authorize('fondo', 'create'), async (req: Request, res: 
         socioId: d.socio_id,
         beneficiarioId: d.beneficiario_id,
         gastoTotalBs: d.gasto_total_bs,
-        porcentaje: d.porcentaje,
         descripcion: d.descripcion,
         usuarioId: req.user!.userId,
       });

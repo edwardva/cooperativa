@@ -1082,6 +1082,8 @@ export const registrarColecta = async (req: Request, res: Response): Promise<voi
           referencia: datos.referencia ?? null,
           ubicacion_id: datos.ubicacion_id ?? socio.ubicacion_id ?? null,
           canal: datos.canal,
+          // La caja que eligió el cajero al entrar: el cuadre por caja sale de aquí
+          caja_id: req.user!.cajaId ?? null,
           monto_total_usd: totalUsd,
           monto_total_bs: totalBs,
           tasa_cambio: tasa,
@@ -1576,6 +1578,7 @@ export const cerrarCaja = async (req: Request, res: Response): Promise<void> => 
     const cierre = await prisma.cierreCaja.create({
       data: {
         usuario_id: req.user!.userId,
+        caja_id: req.user!.cajaId ?? null,
         fecha_inicio_operacion: resumen.desde,
         fecha_fin_operacion: resumen.hasta,
         total_ahorro_usd: resumen.totales.ahorro_usd,
@@ -2137,10 +2140,23 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
   try {
     const { desde, hasta } = rangoFechas(req);
 
-    const colectas = await prisma.colecta.findMany({
+    // Filtro por la caja desde donde se cobró. "sin" son los cobros hechos
+    // entrando sin caja (Admin) y los anteriores a que se guardara la caja.
+    const cajaParam = req.query.caja_id !== undefined ? String(req.query.caja_id) : '';
+    let filtroCaja: { caja_id?: number | null } = {};
+    if (cajaParam === 'sin') filtroCaja = { caja_id: null };
+    else if (cajaParam) {
+      const id = Number(cajaParam);
+      if (!Number.isInteger(id)) throw new BadRequestError('Caja inválida');
+      filtroCaja = { caja_id: id };
+    }
+
+    // Se traen también las reversadas: no suman, pero el detalle las muestra
+    // para poder ubicar quién se equivocó y quién lo corrigió (28/11)
+    const todas = await prisma.colecta.findMany({
       where: {
         fecha_colecta: { gte: desde, lte: hasta },
-        reversada: false,
+        ...filtroCaja,
         ...(req.query.ubicacion_id ? { ubicacion_id: Number(req.query.ubicacion_id) } : {}),
         ...(req.query.usuario_id ? { usuario_id: Number(req.query.usuario_id) } : {}),
         ...(req.query.canal ? { canal: String(req.query.canal) } : {}),
@@ -2151,8 +2167,47 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
         socio: { select: { codigo_socio: true, nombre: true, apellido: true } },
         usuario: { select: { id: true, username: true, nombre_completo: true } },
         ubicacion: { select: { id: true, codigo: true, nombre: true, direccion: true } },
+        caja: { select: { id: true, nombre: true } },
       },
     });
+    const colectas = todas.filter((c) => !c.reversada);
+
+    const reversores = new Map(
+      (
+        await prisma.usuario.findMany({
+          where: { id: { in: [...new Set(todas.map((c) => c.reversada_por).filter((x): x is number => x !== null))] } },
+          select: { id: true, username: true, nombre_completo: true },
+        })
+      ).map((u) => [u.id, u.nombre_completo || u.username])
+    );
+
+    // Lo que pasa por caja fuera de la colecta: depósitos y retiros hechos
+    // desde Ahorro y abonos sueltos desde Préstamos. Sólo los que guardaron
+    // quién los hizo; los de la colecta y las multas no lo llevan aquí.
+    const filtroUsuario = req.query.usuario_id ? { usuario_id: Number(req.query.usuario_id) } : { usuario_id: { not: null } };
+    const sinFiltrosDeColecta = !req.query.ubicacion_id && !req.query.canal;
+    const [movimientosAhorro, abonosSueltos] = sinFiltrosDeColecta
+      ? await Promise.all([
+          prisma.movimientoAhorro.findMany({
+            where: { fecha_movimiento: { gte: desde, lte: hasta }, ...filtroCaja, ...filtroUsuario },
+            orderBy: { fecha_movimiento: 'asc' },
+            include: {
+              cuenta: { select: { numero_cuenta: true, socio: { select: { codigo_socio: true, nombre: true, apellido: true } } } },
+              usuario: { select: { username: true, nombre_completo: true } },
+              caja: { select: { id: true, nombre: true } },
+            },
+          }),
+          prisma.abonoPrestamo.findMany({
+            where: { fecha_abono: { gte: desde, lte: hasta }, colecta_id: null, ...filtroCaja, ...filtroUsuario },
+            orderBy: { fecha_abono: 'asc' },
+            include: {
+              prestamo: { select: { numero_prestamo: true, socio: { select: { codigo_socio: true, nombre: true, apellido: true } } } },
+              usuario: { select: { username: true, nombre_completo: true } },
+              caja: { select: { id: true, nombre: true } },
+            },
+          }),
+        ])
+      : [[], []];
 
     // Un acumulador por cada corte pedido, alimentados en una sola pasada
     const porOficina = new Map<string, { clave: string; nombre: string; totales: TotalesCuadre; socios: Set<string> }>();
@@ -2160,6 +2215,51 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
     const porCanal = new Map<string, { clave: string; nombre: string; totales: TotalesCuadre; socios: Set<string> }>();
     const consolidado = totalesVacios();
     const sociosTotales = new Set<string>();
+
+    // Por caja: lo que la cooperativa mira durante el día para saber cuál
+    // está llena y cuál suave, como en "Cierre caja oficina" del sistema viejo
+    type CorteCaja = {
+      clave: string;
+      nombre: string;
+      totales: TotalesCuadre;
+      socios: Set<string>;
+      reversadas: number;
+      ahorro_depositos_bs: number;
+      ahorro_depositos_usd: number;
+      ahorro_retiros_bs: number;
+      ahorro_retiros_usd: number;
+      abonos_prestamo_bs: number;
+      abonos_prestamo_usd: number;
+      otros_movimientos: number;
+      ultimo_movimiento: Date | null;
+    };
+    const porCaja = new Map<string, CorteCaja>();
+    const corteCaja = (caja: { id: number; nombre: string } | null): CorteCaja => {
+      const clave = caja ? String(caja.id) : 'sin';
+      let c = porCaja.get(clave);
+      if (!c) {
+        c = {
+          clave,
+          nombre: caja?.nombre ?? 'Sin caja (Admin)',
+          totales: totalesVacios(),
+          socios: new Set(),
+          reversadas: 0,
+          ahorro_depositos_bs: 0,
+          ahorro_depositos_usd: 0,
+          ahorro_retiros_bs: 0,
+          ahorro_retiros_usd: 0,
+          abonos_prestamo_bs: 0,
+          abonos_prestamo_usd: 0,
+          otros_movimientos: 0,
+          ultimo_movimiento: null,
+        };
+        porCaja.set(clave, c);
+      }
+      return c;
+    };
+    const marcarHora = (c: CorteCaja, fecha: Date) => {
+      if (!c.ultimo_movimiento || fecha > c.ultimo_movimiento) c.ultimo_movimiento = fecha;
+    };
 
     const acumular = (
       mapa: Map<string, { clave: string; nombre: string; totales: TotalesCuadre; socios: Set<string> }>,
@@ -2189,14 +2289,47 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
 
     for (const colecta of colectas) {
       acumular(porOficina, String(colecta.ubicacion_id ?? 'sin-oficina'),
-        colecta.ubicacion ? etiquetaFeria(colecta.ubicacion) : 'Sin oficina asignada', colecta);
+        colecta.ubicacion ? etiquetaFeria(colecta.ubicacion) : 'Sin sector asignado', colecta);
       acumular(porColector, String(colecta.usuario.id),
         colecta.usuario.nombre_completo || colecta.usuario.username, colecta);
       acumular(porCanal, colecta.canal,
         colecta.canal === 'digital' ? 'Cajero digital' : 'Presencial', colecta);
 
+      const c = corteCaja(colecta.caja);
+      sumarColecta(c.totales, colecta);
+      c.socios.add(colecta.socio.codigo_socio);
+      marcarHora(c, colecta.fecha_colecta);
+
       sumarColecta(consolidado, colecta);
       sociosTotales.add(colecta.socio.codigo_socio);
+    }
+    for (const colecta of todas) {
+      if (!colecta.reversada) continue;
+      const c = corteCaja(colecta.caja);
+      c.reversadas++;
+      marcarHora(c, colecta.fecha_colecta);
+    }
+    for (const m of movimientosAhorro) {
+      const c = corteCaja(m.caja);
+      const bs = Number(m.monto_bs);
+      const usd = Number(m.monto_usd);
+      if (m.tipo_movimiento === 'retiro') { c.ahorro_retiros_bs += bs; c.ahorro_retiros_usd += usd; }
+      else { c.ahorro_depositos_bs += bs; c.ahorro_depositos_usd += usd; }
+      c.otros_movimientos++;
+      c.socios.add(m.cuenta.socio.codigo_socio);
+      sociosTotales.add(m.cuenta.socio.codigo_socio);
+      marcarHora(c, m.fecha_movimiento);
+    }
+    for (const a of abonosSueltos) {
+      const c = corteCaja(a.caja);
+      if (!a.reversado) {
+        c.abonos_prestamo_bs += Number(a.monto_bs);
+        c.abonos_prestamo_usd += Number(a.monto_usd);
+      }
+      c.otros_movimientos++;
+      c.socios.add(a.prestamo.socio.codigo_socio);
+      sociosTotales.add(a.prestamo.socio.codigo_socio);
+      marcarHora(c, a.fecha_abono);
     }
 
     const materializar = (
@@ -2210,31 +2343,94 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
         }))
         .sort((a, b) => b.totales.total_usd - a.totales.total_usd);
 
+    const por_caja = [...porCaja.values()]
+      .map((c) => ({
+        clave: c.clave,
+        nombre: c.nombre,
+        totales: redondearTotales({ ...c.totales, personas: c.socios.size }),
+        reversadas: c.reversadas,
+        ahorro_depositos_bs: redondear(c.ahorro_depositos_bs),
+        ahorro_depositos_usd: redondear(c.ahorro_depositos_usd),
+        ahorro_retiros_bs: redondear(c.ahorro_retiros_bs),
+        ahorro_retiros_usd: redondear(c.ahorro_retiros_usd),
+        abonos_prestamo_bs: redondear(c.abonos_prestamo_bs),
+        abonos_prestamo_usd: redondear(c.abonos_prestamo_usd),
+        otros_movimientos: c.otros_movimientos,
+        ultimo_movimiento: c.ultimo_movimiento,
+      }))
+      // Las cajas en su orden; "sin caja" al final
+      .sort((a, b) => (a.clave === 'sin' ? 1 : b.clave === 'sin' ? -1 : Number(a.clave) - Number(b.clave)));
+
     // Detalle con NOMBRES: el cliente lo pidió para poder rastrear diferencias
-    // en el consolidado sin tener que cruzar contra otro listado.
-    const detalle = colectas.map((c) => ({
-      colecta_id: c.id,
-      fecha: c.fecha_colecta,
-      codigo_socio: c.socio.codigo_socio,
-      socio: nombreEnMayusculas(`${c.socio.apellido}, ${c.socio.nombre}`),
-      oficina: c.ubicacion ? etiquetaFeria(c.ubicacion) : null,
-      colector: c.usuario.nombre_completo || c.usuario.username,
-      canal: c.canal,
-      semanas: c.semanas_cobradas,
-      monto_usd: Number(c.monto_total_usd),
-      monto_bs: Number(c.monto_total_bs),
-    }));
+    // en el consolidado sin tener que cruzar contra otro listado. Con la caja,
+    // el cajero, la hora y los reversos, para ubicar quién hizo cada cobro.
+    const detalle = todas.map((c) => {
+      const servicio = (s: string) =>
+        redondear(c.detalles.filter((d) => d.servicio === s).reduce((t, d) => t + Number(d.monto_bs), 0));
+      return {
+        colecta_id: c.id,
+        fecha: c.fecha_colecta,
+        codigo_socio: c.socio.codigo_socio,
+        socio: nombreEnMayusculas(`${c.socio.apellido}, ${c.socio.nombre}`),
+        oficina: c.ubicacion ? etiquetaFeria(c.ubicacion) : null,
+        caja: c.caja?.nombre ?? null,
+        colector: c.usuario.nombre_completo || c.usuario.username,
+        canal: c.canal,
+        semanas: c.semanas_cobradas,
+        ahorro_bs: servicio('ahorro'),
+        funeraria_bs: servicio('funeraria'),
+        salud_bs: servicio('salud'),
+        prestamo_bs: servicio('prestamo'),
+        monto_usd: Number(c.monto_total_usd),
+        monto_bs: Number(c.monto_total_bs),
+        reversada: c.reversada,
+        fecha_reverso: c.fecha_reverso,
+        motivo_reverso: c.motivo_reverso,
+        reversada_por: c.reversada_por ? (reversores.get(c.reversada_por) ?? null) : null,
+      };
+    });
+
+    const otros_movimientos = [
+      ...movimientosAhorro.map((m) => ({
+        clave: `aho-${m.id}`,
+        fecha: m.fecha_movimiento,
+        tipo: m.tipo_movimiento === 'retiro' ? ('retiro_ahorro' as const) : ('deposito_ahorro' as const),
+        referencia: m.cuenta.numero_cuenta,
+        codigo_socio: m.cuenta.socio.codigo_socio,
+        socio: nombreEnMayusculas(`${m.cuenta.socio.apellido}, ${m.cuenta.socio.nombre}`),
+        caja: m.caja?.nombre ?? null,
+        usuario: m.usuario ? m.usuario.nombre_completo || m.usuario.username : null,
+        monto_usd: Number(m.monto_usd),
+        monto_bs: Number(m.monto_bs),
+        reversado: false,
+      })),
+      ...abonosSueltos.map((a) => ({
+        clave: `abo-${a.id}`,
+        fecha: a.fecha_abono,
+        tipo: 'abono_prestamo' as const,
+        referencia: a.prestamo.numero_prestamo,
+        codigo_socio: a.prestamo.socio.codigo_socio,
+        socio: nombreEnMayusculas(`${a.prestamo.socio.apellido}, ${a.prestamo.socio.nombre}`),
+        caja: a.caja?.nombre ?? null,
+        usuario: a.usuario ? a.usuario.nombre_completo || a.usuario.username : null,
+        monto_usd: Number(a.monto_usd),
+        monto_bs: Number(a.monto_bs),
+        reversado: a.reversado,
+      })),
+    ].sort((x, y) => x.fecha.getTime() - y.fecha.getTime());
 
     res.json({
       success: true,
       data: {
         desde,
         hasta,
+        por_caja,
         por_oficina: materializar(porOficina),
         por_colector: materializar(porColector),
         por_canal: materializar(porCanal),
         consolidado: redondearTotales({ ...consolidado, personas: sociosTotales.size }),
         detalle,
+        otros_movimientos,
       },
     });
   } catch (error) {

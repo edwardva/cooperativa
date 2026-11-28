@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertCircle, AlertTriangle, CheckCircle2, HandCoins, Loader2, Plus, Printer, Search, X } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
+import { Modal } from '../components/ui/Modal'
 import { PrintableListado } from '../components/print/PrintableListado'
 import * as fondoService from '../services/fondoService'
 import type { BeneficiarioFondo, ConceptoFondo, MovimientoFondo, ParentescoFondo, ResumenFondo } from '../services/fondoService'
@@ -127,7 +128,12 @@ export default function FondoPage() {
   const [recienRegistrado, setRecienRegistrado] = useState(false)
   // Hoja de impresion en pantalla antes de mandar a la impresora (07/11)
   const [vistaPrevia, setVistaPrevia] = useState(false)
-  const cerrarVistaPrevia = useCallback(() => setVistaPrevia(false), [])
+  // Al cerrar la hoja de un comprobante recién registrado se termina ahí: no
+  // vuelve a salir la ventana de confirmación
+  const cerrarVistaPrevia = useCallback(() => {
+    setVistaPrevia(false)
+    setRecienRegistrado(false)
+  }, [])
 
   const cargarResumen = useCallback(async () => {
     try {
@@ -223,7 +229,7 @@ export default function FondoPage() {
   const [socio, setSocio] = useState<Socio | null>(null)
   const [familiares, setFamiliares] = useState<BeneficiarioFondo[]>([])
   const [historial, setHistorial] = useState<MovimientoFondo[]>([])
-  const [ayuda, setAyuda] = useState({ concepto_id: '', beneficiario_id: '', gasto: '', porcentaje: '', motivo: '' })
+  const [ayuda, setAyuda] = useState({ concepto_id: '', beneficiario_id: '', gasto: '', motivo: '' })
 
   const elegirSocio = async (s: Socio) => {
     setSocio(s)
@@ -241,13 +247,18 @@ export default function FondoPage() {
   }
 
   const conceptoAyuda = conceptosEgreso.find((c) => String(c.id) === ayuda.concepto_id)
-  const porcentajeAyuda = ayuda.porcentaje !== '' ? numero(ayuda.porcentaje) : conceptoAyuda?.porcentaje != null ? Number(conceptoAyuda.porcentaje) : 100
+  // El porcentaje es siempre el del concepto: no se escribe a mano (28/11)
+  const porcentajeAyuda = conceptoAyuda?.porcentaje != null ? Number(conceptoAyuda.porcentaje) : 100
   const gastoAyuda = numero(ayuda.gasto) || 0
   const cubreFondo = Math.round(((gastoAyuda * porcentajeAyuda) / 100) * 100) / 100
   // La marca la pone la oficina en el socio (09/11); antes se deducía del sector
   const noEsTrabajador = !!socio && !socio.es_trabajador_triunfo
 
   const guardarAyuda = async () => {
+    if (socio && !socio.es_trabajador_triunfo) {
+      setErrorForm('Sólo los trabajadores de El Triunfo pueden recibir aportes del fondo')
+      return
+    }
     if (!socio || !ayuda.concepto_id || !(gastoAyuda > 0) || !ayuda.motivo.trim()) {
       setErrorForm('Elija el trabajador y el concepto, y escriba el monto del gasto y el motivo')
       return
@@ -260,16 +271,15 @@ export default function FondoPage() {
         socio_id: socio.id,
         beneficiario_id: ayuda.beneficiario_id ? Number(ayuda.beneficiario_id) : null,
         gasto_total_bs: gastoAyuda,
-        porcentaje: ayuda.porcentaje !== '' ? porcentajeAyuda : null,
         descripcion: ayuda.motivo.trim(),
       })
       setComprobante(m)
       setRecienRegistrado(true)
-      setAyuda({ concepto_id: '', beneficiario_id: '', gasto: '', porcentaje: '', motivo: '' })
+      setAyuda({ concepto_id: '', beneficiario_id: '', gasto: '', motivo: '' })
       void cargarResumen()
       void elegirSocio(socio)
     } catch (err) {
-      setErrorForm(getErrorMessage(err) || 'No se pudo registrar la ayuda')
+      setErrorForm(getErrorMessage(err) || 'No se pudo registrar el aporte')
     } finally {
       setGuardando(false)
     }
@@ -355,7 +365,7 @@ export default function FondoPage() {
       (movs?.movimientos ?? []).map((m) => [
         String(m.id),
         new Date(m.fecha).toLocaleString('es-VE'),
-        m.tipo === 'ingreso' ? 'Ingreso' : 'Ayuda',
+        m.tipo === 'ingreso' ? 'Ingreso' : 'Aporte',
         m.concepto.nombre,
         m.tipo === 'egreso' && m.socio ? `${m.socio.apellido}, ${m.socio.nombre}` : (m.entregado_por ?? ''),
         m.descripcion ?? '',
@@ -368,7 +378,7 @@ export default function FondoPage() {
   const pestanas: [Pestana, string, boolean][] = [
     ['movimientos', 'Movimientos', true],
     ['ingreso', 'Registrar ingreso', puedeRegistrar],
-    ['ayuda', 'Ayuda a un trabajador', puedeRegistrar],
+    ['ayuda', 'Aportes', puedeRegistrar],
     ['familiares', 'Familiares', true],
     ['conceptos', 'Conceptos y porcentajes', true],
   ]
@@ -378,18 +388,20 @@ export default function FondoPage() {
       {/* Lo que sale por la impresora: el comprobante o el listado */}
       {comprobante ? (
         <PrintableListado
-          titulo={`Fondo de trabajadores · ${comprobante.tipo === 'ingreso' ? 'Ingreso' : 'Ayuda'} N° ${comprobante.id}`}
+          titulo={`Fondo de trabajadores · ${comprobante.tipo === 'ingreso' ? 'Ingreso' : 'Aporte'} N° ${comprobante.id}`}
           subtitulo={new Date(comprobante.fecha).toLocaleString('es-VE')}
+          tituloFiltros="Datos del comprobante"
           filtros={
             comprobante.tipo === 'ingreso'
               ? [
                   { label: 'Concepto', value: comprobante.concepto.nombre },
                   { label: 'Entregado por', value: comprobante.entregado_por ?? '' },
                   { label: 'Referencia', value: comprobante.referencia ?? '' },
+                  { label: 'Descripción', value: comprobante.descripcion ?? '' },
                 ]
               : [
                   { label: 'Trabajador', value: comprobante.socio ? `${comprobante.socio.apellido}, ${comprobante.socio.nombre} (Exp. ${comprobante.socio.codigo_socio})` : '' },
-                  { label: 'Para', value: comprobante.beneficiario ? `${comprobante.beneficiario.nombre} ${comprobante.beneficiario.apellido} (${nombreParentesco(comprobante.beneficiario.parentesco)})` : 'El mismo trabajador' },
+                  { label: 'Para', value: comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() + ` (${nombreParentesco(comprobante.beneficiario.parentesco)})` : 'El mismo trabajador' },
                   { label: 'Concepto', value: comprobante.concepto.nombre },
                   { label: 'Motivo', value: comprobante.descripcion ?? '' },
                 ]
@@ -414,10 +426,10 @@ export default function FondoPage() {
         <PrintableListado
           titulo="Fondo de los trabajadores de El Triunfo"
           subtitulo={movs ? `Movimientos del ${movs.desde.split('-').reverse().join('/')} al ${movs.hasta.split('-').reverse().join('/')}` : ''}
-          filtros={[{ label: 'Tipo', value: tipo === 'ingreso' ? 'Ingresos' : tipo === 'egreso' ? 'Ayudas' : 'Todos' }]}
+          filtros={[{ label: 'Tipo', value: tipo === 'ingreso' ? 'Ingresos' : tipo === 'egreso' ? 'Aportes' : 'Todos' }]}
           resumenes={[
             { label: 'Ingresos', value: `Bs ${money(movs?.ingresos_bs)}` },
-            { label: 'Ayudas', value: `Bs ${money(movs?.egresos_bs)}` },
+            { label: 'Aportes', value: `Bs ${money(movs?.egresos_bs)}` },
             { label: 'Saldo del fondo', value: `Bs ${money(resumen?.saldo_bs)}` },
           ]}
           columnas={['N°', 'Fecha', 'Tipo', 'Concepto', 'Trabajador / Entregó', 'Motivo', 'Monto', 'Estado']}
@@ -434,7 +446,7 @@ export default function FondoPage() {
             Fondo de trabajadores
           </h1>
           <p className="mt-1 text-sm text-neutral-600">
-            Fondo común de los trabajadores de El Triunfo: entra lo que se consigue y sale como ayuda.
+            Fondo común de los trabajadores de El Triunfo: entra lo que se consigue y sale como aporte a los trabajadores.
           </p>
         </div>
         <Card className="min-w-[16rem] p-4">
@@ -458,26 +470,67 @@ export default function FondoPage() {
         </div>
       )}
 
-      {comprobante && recienRegistrado && (
-        <Card className="border-emerald-200 bg-emerald-50/50 p-4 print:hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-emerald-800">
-              <CheckCircle2 className="h-5 w-5" />
-              <span>
-                {comprobante.tipo === 'ingreso' ? 'Ingreso' : 'Ayuda'} N° {comprobante.id} registrado ·{' '}
-                <Bs bs={comprobante.monto_bs} usd={comprobante.monto_usd} />
-              </span>
-            </div>
-            <div className="flex gap-2">
-              <Button variant="outline" onClick={() => setVistaPrevia(true)}>
-                <Printer className="h-4 w-4" />
-                Imprimir comprobante
-              </Button>
-              <Button variant="ghost" onClick={() => { setComprobante(null); setRecienRegistrado(false) }}>Cerrar</Button>
-            </div>
+      {/* Confirmacion en ventana al registrar (28/11): con el aviso arriba de
+          la pagina quedaban con la duda de si se habia guardado. Desde aqui
+          deciden si imprimen el comprobante para su registro del fondo. */}
+      <Modal
+        open={!!comprobante && recienRegistrado && !vistaPrevia}
+        onClose={() => { setComprobante(null); setRecienRegistrado(false) }}
+        size="sm"
+        footer={
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" onClick={() => { setComprobante(null); setRecienRegistrado(false) }}>
+              No imprimir
+            </Button>
+            <Button onClick={() => setVistaPrevia(true)}>
+              <Printer className="h-4 w-4" />
+              Imprimir comprobante
+            </Button>
           </div>
-        </Card>
-      )}
+        }
+      >
+        {comprobante && (
+          <div className="space-y-4">
+            <div className="flex flex-col items-center text-center">
+              <CheckCircle2 className="h-12 w-12 text-emerald-600" />
+              <h2 className="mt-2 text-xl font-semibold text-neutral-900">
+                {comprobante.tipo === 'ingreso' ? 'Ingreso registrado' : 'Aporte registrado'}
+              </h2>
+              <p className="text-sm text-neutral-500">
+                N° {comprobante.id} · {new Date(comprobante.fecha).toLocaleString('es-VE')}
+              </p>
+            </div>
+            <dl className="space-y-1.5 rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-sm">
+              {(comprobante.tipo === 'ingreso'
+                ? [
+                    ['Concepto', comprobante.concepto.nombre],
+                    ['Entregado por', comprobante.entregado_por],
+                    ['Referencia', comprobante.referencia],
+                    ['Descripción', comprobante.descripcion],
+                  ]
+                : [
+                    ['Trabajador', comprobante.socio ? `${comprobante.socio.apellido}, ${comprobante.socio.nombre}` : null],
+                    ['Para', comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() : 'El mismo trabajador'],
+                    ['Concepto', comprobante.concepto.nombre],
+                    ['Motivo', comprobante.descripcion],
+                  ]
+              )
+                .filter(([, v]) => v)
+                .map(([k, v]) => (
+                  <div key={k} className="flex justify-between gap-4">
+                    <dt className="text-neutral-500">{k}</dt>
+                    <dd className="text-right font-medium text-neutral-900">{v}</dd>
+                  </div>
+                ))}
+              <div className="flex items-baseline justify-between gap-4 border-t border-neutral-200 pt-2">
+                <dt className="text-neutral-500">{comprobante.tipo === 'ingreso' ? 'Monto' : 'Pone el fondo'}</dt>
+                <dd><Bs bs={comprobante.monto_bs} usd={comprobante.monto_usd} /></dd>
+              </div>
+            </dl>
+            <p className="text-center text-sm text-neutral-600">¿Desea imprimir el comprobante?</p>
+          </div>
+        )}
+      </Modal>
 
       <div className="flex flex-wrap gap-1 border-b border-neutral-200 print:hidden">
         {pestanas.filter(([, , visible]) => visible).map(([valor, texto]) => (
@@ -513,7 +566,7 @@ export default function FondoPage() {
                 <select value={tipo} onChange={(e) => setTipo(e.target.value as typeof tipo)} className={control}>
                   <option value="">Todos</option>
                   <option value="ingreso">Ingresos</option>
-                  <option value="egreso">Ayudas</option>
+                  <option value="egreso">Aportes</option>
                 </select>
               </label>
               <Button variant="outline" onClick={() => { setComprobante(null); setRecienRegistrado(false); setVistaPrevia(true) }} className="ml-auto">
@@ -552,7 +605,7 @@ export default function FondoPage() {
                         <td className="px-4 py-2 whitespace-nowrap">{new Date(m.fecha).toLocaleString('es-VE')}</td>
                         <td className="px-4 py-2">
                           <span className={`mr-2 rounded-full px-2 py-0.5 text-xs font-medium ${m.tipo === 'ingreso' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
-                            {m.tipo === 'ingreso' ? 'Ingreso' : 'Ayuda'}
+                            {m.tipo === 'ingreso' ? 'Ingreso' : 'Aporte'}
                           </span>
                           {m.concepto.nombre}
                         </td>
@@ -646,7 +699,7 @@ export default function FondoPage() {
         {pestana === 'ayuda' && (
           <div className="space-y-4">
             <Card className="p-4">
-              <p className="mb-2 text-sm font-semibold text-neutral-800">Trabajador que pide la ayuda</p>
+              <p className="mb-2 text-sm font-semibold text-neutral-800">Trabajador que pide el aporte</p>
               <BuscarSocio onElegir={(s) => void elegirSocio(s)} />
               {socio && (
                 <div className="mt-3">
@@ -655,9 +708,9 @@ export default function FondoPage() {
                     <span className="ml-2 text-sm font-semibold normal-case text-neutral-500">Exp. {socio.codigo_socio} · C.I. {socio.cedula}</span>
                   </p>
                   {noEsTrabajador && (
-                    <p className="mt-1 flex items-center gap-1.5 text-sm text-amber-700">
-                      <AlertTriangle className="h-4 w-4" />
-                      No está marcado como trabajador de El Triunfo en su ficha de socio. Verifique antes de dar la ayuda.
+                    <p className="mt-2 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      No está marcado como trabajador de El Triunfo en su ficha de socio: no puede recibir aportes del fondo.
                     </p>
                   )}
                 </div>
@@ -665,11 +718,13 @@ export default function FondoPage() {
             </Card>
 
             {socio && (
-              <Card className="max-w-3xl p-6">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Card className={`max-w-3xl p-6 ${noEsTrabajador ? 'opacity-60' : ''}`}>
+                {/* Un socio que no es trabajador de El Triunfo no recibe aportes:
+                    se lo puede buscar, pero el formulario queda inhabilitado */}
+                <fieldset disabled={noEsTrabajador} className="grid grid-cols-1 gap-4 disabled:cursor-not-allowed sm:grid-cols-2">
                   <label className="text-sm">
                     <span className={etiqueta}>Concepto *</span>
-                    <select value={ayuda.concepto_id} onChange={(e) => setAyuda({ ...ayuda, concepto_id: e.target.value, porcentaje: '' })} className={control}>
+                    <select value={ayuda.concepto_id} onChange={(e) => setAyuda({ ...ayuda, concepto_id: e.target.value })} className={control}>
                       <option value="">Elegir...</option>
                       {conceptosEgreso.map((c) => (
                         <option key={c.id} value={c.id}>{c.nombre} · cubre {money(c.porcentaje ?? 100)} %</option>
@@ -690,21 +745,11 @@ export default function FondoPage() {
                     <input value={ayuda.gasto} onChange={(e) => setAyuda({ ...ayuda, gasto: e.target.value })} inputMode="decimal" placeholder="0,00" className={control} />
                   </label>
                   <label className="text-sm">
-                    <span className={etiqueta}>Porcentaje que cubre el fondo</span>
-                    <input
-                      value={ayuda.porcentaje}
-                      onChange={(e) => setAyuda({ ...ayuda, porcentaje: e.target.value })}
-                      inputMode="decimal"
-                      placeholder={conceptoAyuda ? `${money(conceptoAyuda.porcentaje ?? 100)} (del concepto)` : '100'}
-                      className={control}
-                    />
-                  </label>
-                  <label className="text-sm sm:col-span-2">
                     <span className={etiqueta}>Motivo *</span>
                     <input value={ayuda.motivo} onChange={(e) => setAyuda({ ...ayuda, motivo: e.target.value })} maxLength={1000} placeholder="Ej.: cristales para los lentes de la hija" className={control} />
                   </label>
-                </div>
-                {gastoAyuda > 0 && (
+                </fieldset>
+                {!noEsTrabajador && gastoAyuda > 0 && (
                   <div className="mt-4 grid grid-cols-1 gap-3 rounded-xl bg-neutral-50 p-4 sm:grid-cols-2">
                     <div>
                       <p className="text-xs uppercase tracking-wider text-neutral-500">Entrega el fondo ({money(porcentajeAyuda)} %)</p>
@@ -715,22 +760,22 @@ export default function FondoPage() {
                       <Bs bs={gastoAyuda - cubreFondo} usd={usd(gastoAyuda - cubreFondo)} />
                     </div>
                     {resumen && cubreFondo > resumen.saldo_bs && (
-                      <p className="text-sm text-red-600 sm:col-span-2">El fondo tiene Bs {money(resumen.saldo_bs)}: no alcanza para esta ayuda.</p>
+                      <p className="text-sm text-red-600 sm:col-span-2">El fondo tiene Bs {money(resumen.saldo_bs)}: no alcanza para este aporte.</p>
                     )}
                   </div>
                 )}
                 {errorForm && <p className="mt-3 text-sm text-red-600">{errorForm}</p>}
                 <div className="mt-5 flex justify-end">
-                  <Button onClick={() => void guardarAyuda()} disabled={guardando}>{guardando ? 'Guardando...' : 'Entregar ayuda'}</Button>
+                  <Button onClick={() => void guardarAyuda()} disabled={guardando || noEsTrabajador}>{guardando ? 'Guardando...' : 'Entregar aporte'}</Button>
                 </div>
               </Card>
             )}
 
             {socio && (
               <Card className="p-4">
-                <p className="mb-2 text-sm font-semibold text-neutral-800">Ayudas que ha recibido</p>
+                <p className="mb-2 text-sm font-semibold text-neutral-800">Aportes que ha recibido</p>
                 {historial.length === 0 ? (
-                  <p className="text-sm text-neutral-500">Todavía no ha recibido ayudas del fondo.</p>
+                  <p className="text-sm text-neutral-500">Todavía no ha recibido aportes del fondo.</p>
                 ) : (
                   <ul className="divide-y divide-neutral-100 text-sm">
                     {historial.map((h) => (
@@ -765,13 +810,19 @@ export default function FondoPage() {
                     {socio.apellido}, {socio.nombre}
                     <span className="ml-2 text-sm font-semibold normal-case text-neutral-500">Exp. {socio.codigo_socio}</span>
                   </p>
-                  {puedeRegistrar && (
+                  {puedeRegistrar && !noEsTrabajador && (
                     <Button size="sm" onClick={() => setEditFam({ ...familiarVacio })}>
                       <Plus className="h-4 w-4" />
                       Agregar familiar
                     </Button>
                   )}
                 </div>
+                {noEsTrabajador && (
+                  <p className="mb-3 flex items-center gap-1.5 text-sm text-amber-700">
+                    <AlertTriangle className="h-4 w-4" />
+                    No está marcado como trabajador de El Triunfo en su ficha de socio, así que no puede agregar familiares al fondo.
+                  </p>
+                )}
                 {familiares.length === 0 ? (
                   <p className="text-sm text-neutral-500">No tiene familiares registrados en el fondo.</p>
                 ) : (
@@ -795,7 +846,7 @@ export default function FondoPage() {
                           <td className="py-2">{f.fecha_nacimiento ? f.fecha_nacimiento.slice(0, 10).split('-').reverse().join('/') : ''}</td>
                           <td className="py-2">{f.telefono ?? ''}</td>
                           <td className="py-2 text-right">
-                            {puedeEditar && (
+                            {puedeEditar && !noEsTrabajador && (
                               <Button
                                 size="sm"
                                 variant="ghost"

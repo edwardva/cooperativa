@@ -351,22 +351,65 @@ export interface FilaDetalleCaja {
   codigo_socio: string
   socio: string
   oficina: string | null
+  /** Caja desde donde se cobró; null si entró sin caja o es anterior al 28/11 */
+  caja: string | null
   colector: string
   canal: string
   semanas: number
+  ahorro_bs: number
+  funeraria_bs: number
+  salud_bs: number
+  prestamo_bs: number
   monto_usd: number
   monto_bs: number
+  reversada: boolean
+  fecha_reverso: string | null
+  motivo_reverso: string | null
+  reversada_por: string | null
+}
+
+/** Lo que pasa por caja fuera de la colecta: Ahorro y abonos sueltos */
+export interface OtroMovimientoCaja {
+  clave: string
+  fecha: string
+  tipo: 'deposito_ahorro' | 'retiro_ahorro' | 'abono_prestamo'
+  referencia: string
+  codigo_socio: string
+  socio: string
+  caja: string | null
+  usuario: string | null
+  monto_usd: number
+  monto_bs: number
+  reversado: boolean
+}
+
+/** Corte por caja: cuánto lleva cada una en el periodo */
+export interface CorteCaja {
+  clave: string
+  nombre: string
+  totales: TotalesCuadre
+  reversadas: number
+  ahorro_depositos_bs: number
+  ahorro_depositos_usd: number
+  ahorro_retiros_bs: number
+  ahorro_retiros_usd: number
+  abonos_prestamo_bs: number
+  abonos_prestamo_usd: number
+  otros_movimientos: number
+  ultimo_movimiento: string | null
 }
 
 /** Cuadre por oficina, colector y canal, mas el consolidado general */
 export interface ReporteCaja {
   desde: string
   hasta: string
+  por_caja: CorteCaja[]
   por_oficina: CorteCuadre[]
   por_colector: CorteCuadre[]
   por_canal: CorteCuadre[]
   consolidado: TotalesCuadre
   detalle: FilaDetalleCaja[]
+  otros_movimientos: OtroMovimientoCaja[]
 }
 
 export interface LineaAsiento {
@@ -661,6 +704,8 @@ export const obtenerReporteCaja = async (params: {
   ubicacion_id?: number
   usuario_id?: number
   canal?: string
+  /** Id de la caja, o 'sin' para lo hecho sin caja */
+  caja_id?: number | 'sin'
 }): Promise<Respuesta<ReporteCaja>> => {
   const response = await apiClient.get('/colecta/reportes/caja', { params })
   return response.data
