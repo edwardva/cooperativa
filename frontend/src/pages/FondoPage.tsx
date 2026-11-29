@@ -762,17 +762,15 @@ export default function FondoPage() {
                   </label>
                 </fieldset>
                 {!noEsTrabajador && gastoAyuda > 0 && (
-                  <div className="mt-4 grid grid-cols-1 gap-3 rounded-xl bg-neutral-50 p-4 sm:grid-cols-2">
+                  // Sólo lo que sale del fondo; lo que pone el trabajador no se
+                  // muestra ni se imprime (pedido de la cooperativa, 29/11)
+                  <div className="mt-4 rounded-xl bg-neutral-50 p-4">
                     <div>
                       <p className="text-xs uppercase tracking-wider text-neutral-500">Entrega el fondo ({money(porcentajeAyuda)} %)</p>
                       <Bs bs={cubreFondo} usd={usd(cubreFondo)} grande />
                     </div>
-                    <div>
-                      <p className="text-xs uppercase tracking-wider text-neutral-500">Pone el trabajador</p>
-                      <Bs bs={gastoAyuda - cubreFondo} usd={usd(gastoAyuda - cubreFondo)} />
-                    </div>
                     {resumen && cubreFondo > resumen.saldo_bs && (
-                      <p className="text-sm text-red-600 sm:col-span-2">El fondo tiene Bs {money(resumen.saldo_bs)}: no alcanza para este aporte.</p>
+                      <p className="mt-2 text-sm text-red-600">El fondo tiene Bs {money(resumen.saldo_bs)}: no alcanza para este aporte.</p>
                     )}
                   </div>
                 )}
