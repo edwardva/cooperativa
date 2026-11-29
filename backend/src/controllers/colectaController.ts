@@ -320,6 +320,23 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
       alternativas.push({ codigo_socio: termino.replace(/^0+/, '') });
     }
 
+    // Por N° de acuerdo de funeraria o salud ("002903-0"), como "colecta
+    // Simple Fun/Sal" del sistema viejo (29/11). Los ceros a la izquierda no
+    // importan: el mismo acuerdo aparece como 2903-0 o 002903-0.
+    const acuerdo = /^\s*(\d+)-(\w+)\s*$/.exec(termino);
+    if (acuerdo) {
+      const [, numero, sufijo] = acuerdo as unknown as [string, string, string];
+      const filas = await prisma.$queryRaw<{ socio_id: number }[]>`
+        SELECT b.socio_id FROM acuerdos_funeraria a JOIN beneficiarios b ON b.id = a.beneficiario_id
+         WHERE ltrim(split_part(a.numero_acuerdo, '-', 1), '0') = ltrim(${numero}, '0')
+           AND upper(split_part(a.numero_acuerdo, '-', 2)) LIKE upper(${sufijo}) || '%'
+        UNION
+        SELECT b.socio_id FROM acuerdos_salud a JOIN beneficiarios b ON b.id = a.beneficiario_id
+         WHERE ltrim(split_part(a.numero_acuerdo, '-', 1), '0') = ltrim(${numero}, '0')
+           AND upper(split_part(a.numero_acuerdo, '-', 2)) LIKE upper(${sufijo}) || '%'`;
+      if (filas.length) alternativas.push({ id: { in: filas.map((f) => f.socio_id) } });
+    }
+
     // Por nombre (RF-COL-02): cada palabra tiene que aparecer en el nombre o en
     // el apellido, así "maria perez" encuentra a "MARIA JOSE PEREZ DIAZ" sin
     // importar el orden. Mayúsculas da igual; los acentos no.
@@ -1949,8 +1966,15 @@ function rangoFechas(req: Request): { desde: Date; hasta: Date } {
 /**
  * GET /api/colecta/reportes/por-servicio?desde=&hasta=&servicio=&solo_mias=
  *
- * Equivale a los reportes "Colecta Ahorro / Funeraria / Salud" del sistema
- * viejo, pero en UN endpoint con filtro de servicio en vez de cuatro pantallas.
+ * Equivale a los reportes "Colecta Ahorro / Funeraria / Salud / Prestamos"
+ * del sistema viejo, en UN endpoint con filtro de servicio. Verificado contra
+ * esos reportes el 29/11; de ahí vienen:
+ *   - el sector de cada cobro, para agrupar con subtotal y resumen por sector
+ *     (total y personas), como el listado de funeraria y salud;
+ *   - los cobros reversados del periodo ("Contratos Reversados");
+ *   - en ahorro, la cuenta, y los depósitos y retiros hechos desde Ahorro;
+ *   - en préstamos, los abonos hechos desde Préstamos, el interés cobrado y
+ *     los préstamos desembolsados en el periodo.
  */
 export const reportePorServicio = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -1959,11 +1983,11 @@ export const reportePorServicio = async (req: Request, res: Response): Promise<v
     const soloMias = String(req.query.solo_mias ?? 'false') === 'true';
     const ubicacionId = req.query.ubicacion_id ? Number(req.query.ubicacion_id) : undefined;
     const canal = req.query.canal ? String(req.query.canal) : undefined;
+    const incluye = (s: string) => !servicio || servicio === 'todos' || servicio === s;
 
-    const colectas = await prisma.colecta.findMany({
+    const todas = await prisma.colecta.findMany({
       where: {
         fecha_colecta: { gte: desde, lte: hasta },
-        reversada: false,
         ...(soloMias ? { usuario_id: req.user!.userId } : {}),
         ...(ubicacionId ? { ubicacion_id: ubicacionId } : {}),
         ...(canal ? { canal } : {}),
@@ -1976,44 +2000,74 @@ export const reportePorServicio = async (req: Request, res: Response): Promise<v
         ubicacion: { select: { id: true, codigo: true, nombre: true, direccion: true } },
       },
     });
+    const colectas = todas.filter((c) => !c.reversada);
 
-    // Número de acuerdo por servicio: el cliente lo pidió en el listado, y en
-    // el detalle sólo está el id. Se resuelve en dos consultas en vez de una
-    // por fila.
-    const idsFuneraria = new Set<number>();
-    const idsSalud = new Set<number>();
-    for (const colecta of colectas) {
+    // Número de acuerdo, cuenta de ahorro e interés del abono: en el detalle
+    // sólo está el id. Se resuelven en pocas consultas en vez de una por fila.
+    const ids = { funeraria: new Set<number>(), salud: new Set<number>(), ahorro: new Set<number>() };
+    for (const colecta of todas) {
       for (const d of colecta.detalles) {
         if (!d.referencia_id) continue;
-        if (d.servicio === 'funeraria') idsFuneraria.add(d.referencia_id);
-        else if (d.servicio === 'salud') idsSalud.add(d.referencia_id);
+        if (d.servicio === 'funeraria' || d.servicio === 'salud' || d.servicio === 'ahorro') ids[d.servicio].add(d.referencia_id);
       }
     }
 
-    const [acuerdosFun, acuerdosSal] = await Promise.all([
-      idsFuneraria.size
-        ? prisma.acuerdoFuneraria.findMany({
-            where: { id: { in: [...idsFuneraria] } },
-            select: { id: true, numero_acuerdo: true },
-          })
+    const [acuerdosFun, acuerdosSal, cuentas, abonosDeColecta] = await Promise.all([
+      ids.funeraria.size
+        ? prisma.acuerdoFuneraria.findMany({ where: { id: { in: [...ids.funeraria] } }, select: { id: true, numero_acuerdo: true } })
         : [],
-      idsSalud.size
-        ? prisma.acuerdoSalud.findMany({
-            where: { id: { in: [...idsSalud] } },
-            select: { id: true, numero_acuerdo: true },
+      ids.salud.size
+        ? prisma.acuerdoSalud.findMany({ where: { id: { in: [...ids.salud] } }, select: { id: true, numero_acuerdo: true } })
+        : [],
+      ids.ahorro.size
+        ? prisma.cuentaAhorro.findMany({ where: { id: { in: [...ids.ahorro] } }, select: { id: true, numero_cuenta: true } })
+        : [],
+      incluye('prestamo') && colectas.length
+        ? prisma.abonoPrestamo.findMany({
+            where: { colecta_id: { in: colectas.map((c) => c.id) } },
+            select: { colecta_id: true, prestamo_id: true, aplicado_interes_bs: true, prestamo: { select: { numero_prestamo: true } } },
           })
         : [],
     ]);
 
-    const numeroAcuerdo = new Map<string, string | null>([
+    const referencia = new Map<string, string | null>([
       ...acuerdosFun.map((a) => [`funeraria-${a.id}`, a.numero_acuerdo] as const),
       ...acuerdosSal.map((a) => [`salud-${a.id}`, a.numero_acuerdo] as const),
+      ...cuentas.map((c) => [`ahorro-${c.id}`, c.numero_cuenta] as const),
+      ...abonosDeColecta.map((a) => [`prestamo-${a.prestamo_id}`, a.prestamo.numero_prestamo] as const),
     ]);
+    const interesAbono = new Map(abonosDeColecta.map((a) => [`${a.colecta_id}-${a.prestamo_id}`, Number(a.aplicado_interes_bs)]));
+
+    const sectorDe = (u: { codigo: string; nombre: string; direccion?: string | null } | null) =>
+      u ? { sector_codigo: u.codigo, sector: etiquetaFeria(u) } : { sector_codigo: null, sector: null };
 
     // Una fila por detalle: es lo que se imprime
-    const filas = colectas.flatMap((colecta) =>
+    const filas: Array<{
+      colecta_id: number | null;
+      fecha: Date;
+      servicio: string;
+      tipo: 'cobro' | 'deposito' | 'retiro' | 'abono';
+      codigo_socio: string;
+      cedula: string;
+      socio: string;
+      numero_acuerdo: string | null;
+      semanas: number | null;
+      pagado_hasta: { ano: number; semana: number } | null;
+      pagado_hasta_texto: string;
+      es_reintegro: boolean;
+      concepto: string | null;
+      interes_bs: number | null;
+      monto_usd: number;
+      monto_bs: number;
+      cajero: string;
+      cajero_nombre: string | null;
+      oficina: string | null;
+      sector_codigo: string | null;
+      sector: string | null;
+      canal: string;
+    }> = colectas.flatMap((colecta) =>
       colecta.detalles
-        .filter((d) => !servicio || servicio === 'todos' || d.servicio === servicio)
+        .filter((d) => incluye(d.servicio))
         .map((d) => {
           const cubiertoHasta =
             d.cobertura_ano_despues !== null && d.cobertura_semana_despues !== null
@@ -2024,27 +2078,133 @@ export const reportePorServicio = async (req: Request, res: Response): Promise<v
             colecta_id: colecta.id,
             fecha: colecta.fecha_colecta,
             servicio: d.servicio,
+            tipo: 'cobro' as const,
             codigo_socio: colecta.socio.codigo_socio,
             cedula: colecta.socio.cedula,
             socio: nombreEnMayusculas(`${colecta.socio.apellido}, ${colecta.socio.nombre}`),
-            // Datos que el cliente pidió ver en el reporte de servicios
-            numero_acuerdo: d.referencia_id
-              ? (numeroAcuerdo.get(`${d.servicio}-${d.referencia_id}`) ?? null)
-              : null,
+            // N° de acuerdo, de cuenta o de préstamo, según el servicio
+            numero_acuerdo: d.referencia_id ? (referencia.get(`${d.servicio}-${d.referencia_id}`) ?? null) : null,
             semanas: d.semanas,
             pagado_hasta: cubiertoHasta,
             pagado_hasta_texto: formatearPeriodo(cubiertoHasta),
             es_reintegro: d.es_reintegro,
             concepto: d.concepto,
+            interes_bs: d.servicio === 'prestamo' && d.referencia_id ? (interesAbono.get(`${colecta.id}-${d.referencia_id}`) ?? null) : null,
             monto_usd: Number(d.monto_usd),
             monto_bs: Number(d.monto_bs),
             cajero: colecta.usuario.username,
             cajero_nombre: colecta.usuario.nombre_completo,
             oficina: colecta.ubicacion ? etiquetaFeria(colecta.ubicacion) : null,
+            ...sectorDe(colecta.ubicacion),
             canal: colecta.canal,
           };
         })
     );
+
+    // Lo que no pasa por la colecta: depósitos y retiros desde Ahorro y abonos
+    // desde Préstamos. Sólo si no se filtró por sector o canal de la colecta.
+    const fueraDeColecta = !ubicacionId && !canal;
+    const filtroUsuario = soloMias ? { usuario_id: req.user!.userId } : { usuario_id: { not: null } };
+    const [movimientosAhorro, abonosSueltos, desembolsos] = await Promise.all([
+      fueraDeColecta && incluye('ahorro')
+        ? prisma.movimientoAhorro.findMany({
+            where: { fecha_movimiento: { gte: desde, lte: hasta }, ...filtroUsuario },
+            include: {
+              cuenta: {
+                select: {
+                  numero_cuenta: true,
+                  socio: { select: { codigo_socio: true, cedula: true, nombre: true, apellido: true, ubicacion: { select: { codigo: true, nombre: true, direccion: true } } } },
+                },
+              },
+              usuario: { select: { username: true, nombre_completo: true } },
+            },
+          })
+        : [],
+      fueraDeColecta && incluye('prestamo')
+        ? prisma.abonoPrestamo.findMany({
+            where: { fecha_abono: { gte: desde, lte: hasta }, colecta_id: null, reversado: false, ...filtroUsuario },
+            include: {
+              prestamo: {
+                select: {
+                  numero_prestamo: true,
+                  socio: { select: { codigo_socio: true, cedula: true, nombre: true, apellido: true, ubicacion: { select: { codigo: true, nombre: true, direccion: true } } } },
+                },
+              },
+              usuario: { select: { username: true, nombre_completo: true } },
+            },
+          })
+        : [],
+      fueraDeColecta && incluye('prestamo') && !soloMias
+        ? prisma.prestamo.findMany({
+            where: { fecha_desembolso: { gte: desde, lte: hasta } },
+            orderBy: { numero_prestamo: 'asc' },
+            select: {
+              numero_prestamo: true,
+              fecha_desembolso: true,
+              monto_original_usd: true,
+              monto_original_bs: true,
+              estado: true,
+              socio: { select: { codigo_socio: true, cedula: true, nombre: true, apellido: true } },
+            },
+          })
+        : [],
+    ]);
+
+    for (const m of movimientosAhorro) {
+      const s = m.cuenta.socio;
+      const retiro = m.tipo_movimiento === 'retiro';
+      filas.push({
+        colecta_id: null,
+        fecha: m.fecha_movimiento,
+        servicio: 'ahorro',
+        tipo: retiro ? 'retiro' : 'deposito',
+        codigo_socio: s.codigo_socio,
+        cedula: s.cedula,
+        socio: nombreEnMayusculas(`${s.apellido}, ${s.nombre}`),
+        numero_acuerdo: m.cuenta.numero_cuenta,
+        semanas: null,
+        pagado_hasta: null,
+        pagado_hasta_texto: '—',
+        es_reintegro: false,
+        concepto: m.concepto,
+        interes_bs: null,
+        // Los retiros restan: el total es lo que quedó en caja
+        monto_usd: retiro ? -Number(m.monto_usd) : Number(m.monto_usd),
+        monto_bs: retiro ? -Number(m.monto_bs) : Number(m.monto_bs),
+        cajero: m.usuario?.username ?? '',
+        cajero_nombre: m.usuario?.nombre_completo ?? null,
+        oficina: s.ubicacion ? etiquetaFeria(s.ubicacion) : null,
+        ...sectorDe(s.ubicacion),
+        canal: m.canal,
+      });
+    }
+    for (const a of abonosSueltos) {
+      const s = a.prestamo.socio;
+      filas.push({
+        colecta_id: null,
+        fecha: a.fecha_abono,
+        servicio: 'prestamo',
+        tipo: 'abono',
+        codigo_socio: s.codigo_socio,
+        cedula: s.cedula,
+        socio: nombreEnMayusculas(`${s.apellido}, ${s.nombre}`),
+        numero_acuerdo: a.prestamo.numero_prestamo,
+        semanas: null,
+        pagado_hasta: null,
+        pagado_hasta_texto: '—',
+        es_reintegro: false,
+        concepto: a.concepto,
+        interes_bs: Number(a.aplicado_interes_bs),
+        monto_usd: Number(a.monto_usd),
+        monto_bs: Number(a.monto_bs),
+        cajero: a.usuario?.username ?? '',
+        cajero_nombre: a.usuario?.nombre_completo ?? null,
+        oficina: s.ubicacion ? etiquetaFeria(s.ubicacion) : null,
+        ...sectorDe(s.ubicacion),
+        canal: 'presencial',
+      });
+    }
+    filas.sort((x, y) => x.fecha.getTime() - y.fecha.getTime());
 
     // Cantidad de PERSONAS, no de operaciones: un socio que paga tres
     // servicios es una persona atendida, no tres.
@@ -2065,12 +2225,68 @@ export const reportePorServicio = async (req: Request, res: Response): Promise<v
       porServicio[k]!.personas = personasPorServicio[k]!.size;
     }
 
+    // Resumen por sector, como el cuadro "Distrito · Total · Num_Per" del
+    // listado de funeraria y salud del sistema viejo
+    const sectores = new Map<string, { codigo: string | null; sector: string; total_bs: number; total_usd: number; socios: Set<string>; lineas: number }>();
+    for (const f of filas) {
+      const clave = f.sector_codigo ?? 'sin';
+      const e = sectores.get(clave) ?? { codigo: f.sector_codigo, sector: f.sector ?? 'Sin sector', total_bs: 0, total_usd: 0, socios: new Set(), lineas: 0 };
+      e.total_bs += f.monto_bs;
+      e.total_usd += f.monto_usd;
+      e.socios.add(f.codigo_socio);
+      e.lineas++;
+      sectores.set(clave, e);
+    }
+    const por_sector = [...sectores.values()]
+      .map((e) => ({ codigo: e.codigo, sector: e.sector, total_bs: redondear(e.total_bs), total_usd: redondear(e.total_usd), personas: e.socios.size, lineas: e.lineas }))
+      .sort((x, y) => (x.codigo ?? '~').localeCompare(y.codigo ?? '~'));
+
+    const usuariosReverso = new Map(
+      (
+        await prisma.usuario.findMany({
+          where: { id: { in: [...new Set(todas.map((c) => c.reversada_por).filter((x): x is number => x !== null))] } },
+          select: { id: true, username: true, nombre_completo: true },
+        })
+      ).map((u) => [u.id, u.nombre_completo || u.username])
+    );
+    const reversados = todas
+      .filter((c) => c.reversada)
+      .flatMap((c) =>
+        c.detalles
+          .filter((d) => incluye(d.servicio))
+          .map((d) => ({
+            colecta_id: c.id,
+            fecha: c.fecha_colecta,
+            fecha_reverso: c.fecha_reverso,
+            servicio: d.servicio,
+            codigo_socio: c.socio.codigo_socio,
+            socio: nombreEnMayusculas(`${c.socio.apellido}, ${c.socio.nombre}`),
+            numero_acuerdo: d.referencia_id ? (referencia.get(`${d.servicio}-${d.referencia_id}`) ?? null) : null,
+            semanas: d.semanas,
+            monto_bs: Number(d.monto_bs),
+            motivo: c.motivo_reverso,
+            reversada_por: c.reversada_por ? (usuariosReverso.get(c.reversada_por) ?? null) : null,
+          }))
+      );
+
     res.json({
       success: true,
       data: {
         desde,
         hasta,
         filas,
+        por_sector,
+        reversados,
+        desembolsos: desembolsos.map((p) => ({
+          numero_prestamo: p.numero_prestamo,
+          fecha: p.fecha_desembolso,
+          codigo_socio: p.socio.codigo_socio,
+          cedula: p.socio.cedula,
+          socio: nombreEnMayusculas(`${p.socio.apellido}, ${p.socio.nombre}`),
+          monto_usd: Number(p.monto_original_usd),
+          monto_bs: Number(p.monto_original_bs),
+          estado: p.estado,
+        })),
         resumen: {
           por_servicio: porServicio,
           cantidad: filas.length,

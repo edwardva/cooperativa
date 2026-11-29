@@ -287,9 +287,12 @@ export interface DetalleColecta {
 }
 
 export interface FilaReporte {
-  colecta_id: number
+  /** null en los movimientos hechos fuera de la colecta (Ahorro, Préstamos) */
+  colecta_id: number | null
   fecha: string
   servicio: ServicioColecta
+  /** cobro de colecta, o depósito/retiro desde Ahorro, o abono desde Préstamos */
+  tipo: 'cobro' | 'deposito' | 'retiro' | 'abono'
   codigo_socio: string
   cedula: string
   socio: string
@@ -301,18 +304,60 @@ export interface FilaReporte {
   pagado_hasta_texto: string
   es_reintegro: boolean
   concepto: string | null
+  /** Interés cobrado en el abono (sólo préstamos) */
+  interes_bs: number | null
   monto_usd: number
   monto_bs: number
   cajero: string
-  cajero_nombre: string
+  cajero_nombre: string | null
   oficina: string | null
+  sector_codigo: string | null
+  sector: string | null
   canal: string
+}
+
+/** Cuadro por sector: total y personas, como en el sistema viejo */
+export interface SectorReporte {
+  codigo: string | null
+  sector: string
+  total_bs: number
+  total_usd: number
+  personas: number
+  lineas: number
+}
+
+export interface ReversadoReporte {
+  colecta_id: number
+  fecha: string
+  fecha_reverso: string | null
+  servicio: ServicioColecta
+  codigo_socio: string
+  socio: string
+  numero_acuerdo: string | null
+  semanas: number | null
+  monto_bs: number
+  motivo: string | null
+  reversada_por: string | null
+}
+
+export interface DesembolsoReporte {
+  numero_prestamo: string
+  fecha: string
+  codigo_socio: string
+  cedula: string
+  socio: string
+  monto_usd: number
+  monto_bs: number
+  estado: string
 }
 
 export interface ReportePorServicio {
   desde: string
   hasta: string
   filas: FilaReporte[]
+  por_sector: SectorReporte[]
+  reversados: ReversadoReporte[]
+  desembolsos: DesembolsoReporte[]
   resumen: {
     por_servicio: Record<string, { cantidad: number; personas: number; usd: number; bs: number }>
     cantidad: number
