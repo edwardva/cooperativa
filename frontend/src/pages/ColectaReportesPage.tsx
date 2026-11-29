@@ -11,7 +11,7 @@
  * contrapartida de caja al debe.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   FileDown,
@@ -62,7 +62,25 @@ const SERVICIOS = [
   { value: 'ahorro', label: 'Ahorro' },
   { value: 'funeraria', label: 'Funeraria' },
   { value: 'salud', label: 'Salud' },
+  { value: 'prestamo', label: 'Préstamos' },
 ]
+
+/** Servicio y, si no es un cobro de colecta, de dónde salió el movimiento */
+const etiquetaFila = (f: { servicio: string; tipo: string }): string =>
+  f.tipo === 'deposito'
+    ? 'Ahorro · depósito'
+    : f.tipo === 'retiro'
+      ? 'Ahorro · retiro'
+      : f.tipo === 'abono'
+        ? 'Préstamo · abono'
+        : (etiquetaServicioFila[f.servicio] ?? f.servicio)
+
+const etiquetaServicioFila: Record<string, string> = {
+  ahorro: 'Ahorro',
+  funeraria: 'Funeraria',
+  salud: 'Salud',
+  prestamo: 'Préstamo',
+}
 
 const hora = (fecha: string | null): string =>
   fecha ? new Date(fecha).toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' }) : '—'
@@ -184,21 +202,42 @@ export default function ColectaReportesPage() {
     [rango, servicio]
   )
 
+  // Agrupado por sector, con subtotal, como los listados de funeraria y salud
+  // del sistema viejo (verificado el 29/11)
+  const gruposServicio = useMemo(() => {
+    const grupos = new Map<string, { clave: string; sector: string; filas: NonNullable<typeof reporte>['filas']; bs: number; usd: number }>()
+    for (const f of reporte?.filas ?? []) {
+      const clave = f.sector_codigo ?? '~'
+      const g = grupos.get(clave) ?? { clave, sector: f.sector ?? 'Sin sector', filas: [], bs: 0, usd: 0 }
+      g.filas.push(f)
+      g.bs += f.monto_bs
+      g.usd += f.monto_usd
+      grupos.set(clave, g)
+    }
+    return [...grupos.values()].sort((x, y) => x.clave.localeCompare(y.clave))
+  }, [reporte])
+
   const filasServicios = useMemo(
     () =>
-      (reporte?.filas ?? []).map((f) => [
-        new Date(f.fecha).toLocaleDateString('es-VE'),
-        String(f.colecta_id),
-        etiquetaServicio[f.servicio] ?? f.servicio,
-        f.codigo_socio,
-        f.socio,
-        f.numero_acuerdo ?? '—',
-        f.pagado_hasta_texto,
-        f.cajero,
-        money(f.monto_usd),
-        money(f.monto_bs),
+      gruposServicio.flatMap((g) => [
+        ['', '', '', '', `${g.sector}`.toUpperCase(), '', '', '', '', '', '', ''],
+        ...g.filas.map((f) => [
+          new Date(f.fecha).toLocaleDateString('es-VE'),
+          f.colecta_id ? String(f.colecta_id) : '—',
+          etiquetaFila(f),
+          f.codigo_socio,
+          f.socio,
+          f.cedula,
+          f.numero_acuerdo ?? '—',
+          f.es_reintegro ? 'reint.' : f.semanas != null ? String(f.semanas) : '—',
+          f.pagado_hasta_texto,
+          f.cajero,
+          money(f.monto_usd),
+          money(f.monto_bs),
+        ]),
+        ['', '', '', '', `Subtotal ${g.sector}`, '', '', '', '', '', money(g.usd), money(g.bs)],
       ]),
-    [reporte]
+    [gruposServicio]
   )
 
   const unSoloDia = modoPeriodo === 'rango' && desde === hasta
@@ -385,70 +424,88 @@ export default function ColectaReportesPage() {
               <table className="min-w-full divide-y divide-neutral-200">
                 <thead className="bg-neutral-50">
                   <tr className="text-xs font-medium uppercase tracking-wider text-neutral-500">
-                    <th className="px-4 py-3 text-left">Fecha</th>
-                    <th className="px-4 py-3 text-left">Colecta</th>
-                    <th className="px-4 py-3 text-left">Servicio</th>
-                    <th className="px-4 py-3 text-left">Expediente</th>
-                    <th className="px-4 py-3 text-left">Socio</th>
-                    <th className="px-4 py-3 text-left">Acuerdo</th>
-                    <th className="px-4 py-3 text-center">Sem.</th>
-                    <th className="px-4 py-3 text-left">Pagado hasta</th>
-                    <th className="px-4 py-3 text-left">Cajero</th>
-                    <th className="px-4 py-3 text-right">USD</th>
-                    <th className="px-4 py-3 text-right">Bs</th>
+                    <th className="px-3 py-3 text-left">Fecha</th>
+                    <th className="px-3 py-3 text-left">Colecta</th>
+                    <th className="px-3 py-3 text-left">Servicio</th>
+                    <th className="px-3 py-3 text-left">Expediente</th>
+                    <th className="px-3 py-3 text-left">Socio</th>
+                    <th className="px-3 py-3 text-left">Cédula</th>
+                    <th className="px-3 py-3 text-left">Acuerdo / cuenta</th>
+                    <th className="px-3 py-3 text-center">Sem.</th>
+                    <th className="px-3 py-3 text-left">Pagado hasta</th>
+                    <th className="px-3 py-3 text-right">Interés Bs</th>
+                    <th className="px-3 py-3 text-left">Cajero</th>
+                    <th className="px-3 py-3 text-right">USD</th>
+                    <th className="px-3 py-3 text-right">Bs</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 bg-white">
-                  {cargando ? (
+                  {cargando && !reporte ? (
                     <tr>
-                      <td colSpan={11} className="px-6 py-12 text-center">
+                      <td colSpan={13} className="px-6 py-12 text-center">
                         <div className="flex items-center justify-center gap-2 text-neutral-500">
                           <Loader2 className="h-5 w-5 animate-spin" />
                           <span>Generando...</span>
                         </div>
                       </td>
                     </tr>
-                  ) : !reporte || reporte.filas.length === 0 ? (
+                  ) : gruposServicio.length === 0 ? (
                     <tr>
-                      <td colSpan={11} className="px-6 py-12 text-center text-neutral-500">
+                      <td colSpan={13} className="px-6 py-12 text-center text-neutral-500">
                         No hay cobros en el periodo seleccionado
                       </td>
                     </tr>
                   ) : (
-                    reporte.filas.map((f, i) => (
-                      <tr key={`${f.colecta_id}-${i}`} className="hover:bg-neutral-50">
-                        <td className="whitespace-nowrap px-4 py-2.5 text-sm text-neutral-600">
-                          {new Date(f.fecha).toLocaleDateString('es-VE')}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-sm text-neutral-700">
-                          #{f.colecta_id}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-sm text-neutral-700">
-                          {etiquetaServicio[f.servicio] ?? f.servicio}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-sm text-neutral-700">
-                          {f.codigo_socio}
-                        </td>
-                        <td className="px-4 py-2.5 text-sm text-neutral-900">{f.socio}</td>
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-sm text-neutral-600">
-                          {f.numero_acuerdo ?? '—'}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-center text-sm tabular-nums text-neutral-600">
-                          {f.es_reintegro ? 'reint.' : (f.semanas ?? '—')}
-                        </td>
-                        {/* Ano y semana hasta los que quedo pagado: el cliente
-                            lo pidio expresamente en el reporte de servicios */}
-                        <td className="whitespace-nowrap px-4 py-2.5 text-sm font-medium text-neutral-700">
-                          {f.pagado_hasta_texto}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-sm text-neutral-600">{f.cajero}</td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-right text-sm font-medium tabular-nums text-neutral-900">
-                          {money(f.monto_usd)}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2.5 text-right text-sm tabular-nums text-neutral-600">
-                          {money(f.monto_bs)}
-                        </td>
-                      </tr>
+                    gruposServicio.map((g) => (
+                      <Fragment key={g.clave}>
+                        <tr className="bg-primary-50/50">
+                          <td colSpan={13} className="px-3 py-2 text-sm font-semibold uppercase text-primary-800">
+                            {g.sector}
+                          </td>
+                        </tr>
+                        {g.filas.map((f, i) => (
+                          <tr key={`${g.clave}-${f.colecta_id ?? 'm'}-${i}`} className="hover:bg-neutral-50">
+                            <td className="whitespace-nowrap px-3 py-2.5 text-sm text-neutral-600">
+                              {new Date(f.fecha).toLocaleDateString('es-VE')}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-sm text-neutral-700">
+                              {f.colecta_id ? `#${f.colecta_id}` : '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-sm text-neutral-700">{etiquetaFila(f)}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-sm text-neutral-700">{f.codigo_socio}</td>
+                            <td className="px-3 py-2.5 text-sm text-neutral-900">{f.socio}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-sm tabular-nums text-neutral-600">{f.cedula}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 font-mono text-sm text-neutral-600">{f.numero_acuerdo ?? '—'}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-center text-sm tabular-nums text-neutral-600">
+                              {f.es_reintegro ? 'reint.' : (f.semanas ?? '—')}
+                            </td>
+                            {/* Ano y semana hasta los que quedo pagado: el cliente
+                                lo pidio expresamente en el reporte de servicios */}
+                            <td className="whitespace-nowrap px-3 py-2.5 text-sm font-medium text-neutral-700">{f.pagado_hasta_texto}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm tabular-nums text-neutral-600">
+                              {f.interes_bs != null ? money(f.interes_bs) : '—'}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-sm text-neutral-600">{f.cajero}</td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-medium tabular-nums text-neutral-900">
+                              {money(f.monto_usd)}
+                            </td>
+                            <td
+                              className={`whitespace-nowrap px-3 py-2.5 text-right text-sm tabular-nums ${
+                                f.monto_bs < 0 ? 'text-red-600' : 'text-neutral-600'
+                              }`}
+                            >
+                              {money(f.monto_bs)}
+                            </td>
+                          </tr>
+                        ))}
+                        <tr className="bg-neutral-50">
+                          <td colSpan={11} className="px-3 py-2 text-right text-sm font-semibold text-neutral-700">
+                            Subtotal {g.sector}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 text-right text-sm font-semibold tabular-nums">{money(g.usd)}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-right text-sm font-semibold tabular-nums">{money(g.bs)}</td>
+                        </tr>
+                      </Fragment>
                     ))
                   )}
                 </tbody>
@@ -456,34 +513,132 @@ export default function ColectaReportesPage() {
             </div>
           </Card>
 
+          {/* Resumen por sector: total y personas, como el cuadro
+              "Distrito · Total · Num_Per" del sistema viejo */}
+          {(reporte?.por_sector ?? []).length > 0 && (
+            <Card padding="none" className="overflow-hidden">
+              <div className="border-b border-neutral-200 bg-neutral-50 px-4 py-2.5">
+                <h3 className="text-sm font-semibold text-neutral-800">Resumen por sector</h3>
+              </div>
+              <table className="min-w-full text-sm">
+                <tbody className="divide-y divide-neutral-100">
+                  {reporte!.por_sector.map((x) => (
+                    <tr key={x.codigo ?? 'sin'}>
+                      <td className="px-4 py-2 text-neutral-800">{x.sector}</td>
+                      <td className="px-4 py-2 text-right tabular-nums text-neutral-600">{x.personas} persona(s)</td>
+                      <td className="px-4 py-2 text-right font-semibold tabular-nums text-neutral-900">{money(x.total_bs)} Bs</td>
+                    </tr>
+                  ))}
+                  <tr className="bg-neutral-50 font-semibold">
+                    <td className="px-4 py-2">Total</td>
+                    <td className="px-4 py-2 text-right tabular-nums">{reporte!.resumen.personas} persona(s)</td>
+                    <td className="px-4 py-2 text-right tabular-nums">{money(reporte!.resumen.total_bs)} Bs</td>
+                  </tr>
+                </tbody>
+              </table>
+            </Card>
+          )}
+
+          {/* Préstamos desembolsados en el periodo, como la columna "Monto" del
+              reporte "Colecta Prestamos" del sistema viejo */}
+          {(reporte?.desembolsos ?? []).length > 0 && (
+            <Card padding="none" className="overflow-hidden">
+              <div className="border-b border-neutral-200 bg-neutral-50 px-4 py-2.5">
+                <h3 className="text-sm font-semibold text-neutral-800">Préstamos desembolsados ({reporte!.desembolsos.length})</h3>
+              </div>
+              <table className="min-w-full text-sm">
+                <thead className="text-xs uppercase tracking-wider text-neutral-500">
+                  <tr>
+                    <th className="px-4 py-2 text-left">Préstamo</th>
+                    <th className="px-4 py-2 text-left">Expediente</th>
+                    <th className="px-4 py-2 text-left">Socio</th>
+                    <th className="px-4 py-2 text-left">Cédula</th>
+                    <th className="px-4 py-2 text-right">USD</th>
+                    <th className="px-4 py-2 text-right">Bs</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100">
+                  {reporte!.desembolsos.map((p) => (
+                    <tr key={p.numero_prestamo}>
+                      <td className="px-4 py-2 font-mono">{p.numero_prestamo}</td>
+                      <td className="px-4 py-2 font-mono">{p.codigo_socio}</td>
+                      <td className="px-4 py-2">{p.socio}</td>
+                      <td className="px-4 py-2 tabular-nums">{p.cedula}</td>
+                      <td className="px-4 py-2 text-right tabular-nums">{money(p.monto_usd)}</td>
+                      <td className="px-4 py-2 text-right tabular-nums">{money(p.monto_bs)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Card>
+          )}
+
+          {/* Cobros reversados del periodo: no suman, como la sección
+              "Contratos Reversados" del sistema viejo */}
+          {(reporte?.reversados ?? []).length > 0 && (
+            <Card padding="none" className="overflow-hidden border-red-200">
+              <div className="border-b border-red-200 bg-red-50 px-4 py-2.5">
+                <h3 className="text-sm font-semibold text-red-800">Reversados ({reporte!.reversados.length}) · no suman</h3>
+              </div>
+              <table className="min-w-full text-sm">
+                <thead className="text-xs uppercase tracking-wider text-neutral-500">
+                  <tr>
+                    <th className="px-4 py-2 text-left">Colecta</th>
+                    <th className="px-4 py-2 text-left">Servicio</th>
+                    <th className="px-4 py-2 text-left">Socio</th>
+                    <th className="px-4 py-2 text-left">Acuerdo / cuenta</th>
+                    <th className="px-4 py-2 text-left">Reversado por</th>
+                    <th className="px-4 py-2 text-left">Motivo</th>
+                    <th className="px-4 py-2 text-right">Bs</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100">
+                  {reporte!.reversados.map((r, i) => (
+                    <tr key={`${r.colecta_id}-${i}`}>
+                      <td className="px-4 py-2 font-mono">#{r.colecta_id}</td>
+                      <td className="px-4 py-2">{etiquetaServicioFila[r.servicio] ?? r.servicio}</td>
+                      <td className="px-4 py-2">{r.codigo_socio} · {r.socio}</td>
+                      <td className="px-4 py-2 font-mono">{r.numero_acuerdo ?? '—'}</td>
+                      <td className="px-4 py-2">{r.reversada_por ?? '—'}{r.fecha_reverso ? ` · ${new Date(r.fecha_reverso).toLocaleString('es-VE')}` : ''}</td>
+                      <td className="px-4 py-2 text-neutral-600">{r.motivo ?? ''}</td>
+                      <td className="px-4 py-2 text-right tabular-nums line-through">{money(r.monto_bs)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Card>
+          )}
+
           <PrintableListado
-
             vistaPrevia={vistaPrevia}
-
             onCerrarVistaPrevia={() => setVistaPrevia(false)}
             titulo="Colecta por servicio"
             subtitulo={`Detalle de cobros del ${rango}`}
             filtros={filtrosImpresion}
             resumenes={[
-              { label: 'Lineas', value: String(reporte?.resumen.cantidad ?? 0) },
+              ...(reporte?.por_sector ?? []).map((x) => ({
+                label: x.sector,
+                value: `${money(x.total_bs)} Bs · ${x.personas} pers.`,
+              })),
               { label: 'Personas', value: String(reporte?.resumen.personas ?? 0) },
-              { label: 'Total USD', value: `$${money(reporte?.resumen.total_usd ?? 0)}` },
               { label: 'Total Bs', value: money(reporte?.resumen.total_bs ?? 0) },
+              { label: 'Total USD', value: `$${money(reporte?.resumen.total_usd ?? 0)}` },
             ]}
-            columnas={[
-              'Fecha',
-              'Colecta',
-              'Servicio',
-              'Expediente',
-              'Socio',
-              'Acuerdo',
-              'Pagado hasta',
-              'Cajero',
-              'USD',
-              'Bs',
-            ]}
+            columnas={['Fecha', 'Colecta', 'Servicio', 'Expediente', 'Socio', 'Cédula', 'Acuerdo / cuenta', 'Sem.', 'Pagado hasta', 'Cajero', 'USD', 'Bs']}
             columnasMayusculas={['Socio']}
             filas={filasServicios}
+            nota={
+              [
+                (reporte?.desembolsos ?? []).length
+                  ? `Préstamos desembolsados: ${reporte!.desembolsos.map((p) => `${p.numero_prestamo} ${p.socio} ${money(p.monto_bs)} Bs`).join('; ')}.`
+                  : '',
+                (reporte?.reversados ?? []).length
+                  ? `Reversados (no suman): ${reporte!.reversados.map((r) => `#${r.colecta_id} ${r.codigo_socio} ${r.numero_acuerdo ?? ''} ${money(r.monto_bs)} Bs`).join('; ')}.`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' ') || undefined
+            }
           />
         </>
       )}
