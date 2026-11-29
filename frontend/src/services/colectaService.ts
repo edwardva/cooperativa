@@ -351,7 +351,7 @@ export interface FilaDetalleCaja {
   codigo_socio: string
   socio: string
   oficina: string | null
-  /** Caja desde donde se cobró; null si entró sin caja o es anterior al 28/11 */
+  /** Caja desde donde se cobró (o 'Cajero Digital'); null si es anterior al 28/11 */
   caja: string | null
   colector: string
   canal: string
@@ -704,8 +704,8 @@ export const obtenerReporteCaja = async (params: {
   ubicacion_id?: number
   usuario_id?: number
   canal?: string
-  /** Id de la caja, o 'sin' para lo hecho sin caja */
-  caja_id?: number | 'sin'
+  /** Id de la caja, 'digital' para el Cajero Digital o 'sin' para lo anterior al 28/11 */
+  caja_id?: number | 'sin' | 'digital'
 }): Promise<Respuesta<ReporteCaja>> => {
   const response = await apiClient.get('/colecta/reportes/caja', { params })
   return response.data

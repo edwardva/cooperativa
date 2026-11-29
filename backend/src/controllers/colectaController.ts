@@ -2140,15 +2140,24 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
   try {
     const { desde, hasta } = rangoFechas(req);
 
-    // Filtro por la caja desde donde se cobró. "sin" son los cobros hechos
-    // entrando sin caja (Admin) y los anteriores a que se guardara la caja.
+    // Filtro por la caja desde donde se cobró. "sin" son los anteriores a que
+    // se guardara la caja (28/11); desde el 29/11 "Admin" cuenta como caja 1.
+    // El Cajero Digital es una caja más, como la oficina 03 del sistema viejo
+    // (29/11): son los cobros por el canal digital, los haya validado quien sea.
     const cajaParam = req.query.caja_id !== undefined ? String(req.query.caja_id) : '';
-    let filtroCaja: { caja_id?: number | null } = {};
-    if (cajaParam === 'sin') filtroCaja = { caja_id: null };
-    else if (cajaParam) {
+    let filtroCaja: { caja_id?: number | null; canal?: string | { not: string } } = {};
+    let filtroCajaAbonos: { caja_id?: number | null; id?: number } = {};
+    if (cajaParam === 'digital') {
+      filtroCaja = { canal: 'digital' };
+      filtroCajaAbonos = { id: -1 }; // los abonos sueltos no tienen canal digital
+    } else if (cajaParam === 'sin') {
+      filtroCaja = { caja_id: null, canal: { not: 'digital' } };
+      filtroCajaAbonos = { caja_id: null };
+    } else if (cajaParam) {
       const id = Number(cajaParam);
       if (!Number.isInteger(id)) throw new BadRequestError('Caja inválida');
-      filtroCaja = { caja_id: id };
+      filtroCaja = { caja_id: id, canal: { not: 'digital' } };
+      filtroCajaAbonos = { caja_id: id };
     }
 
     // Se traen también las reversadas: no suman, pero el detalle las muestra
@@ -2156,10 +2165,10 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
     const todas = await prisma.colecta.findMany({
       where: {
         fecha_colecta: { gte: desde, lte: hasta },
-        ...filtroCaja,
         ...(req.query.ubicacion_id ? { ubicacion_id: Number(req.query.ubicacion_id) } : {}),
         ...(req.query.usuario_id ? { usuario_id: Number(req.query.usuario_id) } : {}),
         ...(req.query.canal ? { canal: String(req.query.canal) } : {}),
+        ...filtroCaja,
       },
       orderBy: { fecha_colecta: 'asc' },
       include: {
@@ -2198,7 +2207,7 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
             },
           }),
           prisma.abonoPrestamo.findMany({
-            where: { fecha_abono: { gte: desde, lte: hasta }, colecta_id: null, ...filtroCaja, ...filtroUsuario },
+            where: { fecha_abono: { gte: desde, lte: hasta }, colecta_id: null, ...filtroCajaAbonos, ...filtroUsuario },
             orderBy: { fecha_abono: 'asc' },
             include: {
               prestamo: { select: { numero_prestamo: true, socio: { select: { codigo_socio: true, nombre: true, apellido: true } } } },
@@ -2234,13 +2243,19 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
       ultimo_movimiento: Date | null;
     };
     const porCaja = new Map<string, CorteCaja>();
-    const corteCaja = (caja: { id: number; nombre: string } | null): CorteCaja => {
-      const clave = caja ? String(caja.id) : 'sin';
+    const cajaDe = (r: { canal?: string; caja: { id: number; nombre: string } | null }) =>
+      r.canal === 'digital'
+        ? { clave: 'digital', nombre: 'Cajero Digital' }
+        : r.caja
+          ? { clave: String(r.caja.id), nombre: r.caja.nombre }
+          : { clave: 'sin', nombre: 'Sin caja (anteriores al 28/11)' };
+    const corteCaja = (r: { canal?: string; caja: { id: number; nombre: string } | null }): CorteCaja => {
+      const { clave, nombre } = cajaDe(r);
       let c = porCaja.get(clave);
       if (!c) {
         c = {
           clave,
-          nombre: caja?.nombre ?? 'Sin caja (Admin)',
+          nombre,
           totales: totalesVacios(),
           socios: new Set(),
           reversadas: 0,
@@ -2295,7 +2310,7 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
       acumular(porCanal, colecta.canal,
         colecta.canal === 'digital' ? 'Cajero digital' : 'Presencial', colecta);
 
-      const c = corteCaja(colecta.caja);
+      const c = corteCaja(colecta);
       sumarColecta(c.totales, colecta);
       c.socios.add(colecta.socio.codigo_socio);
       marcarHora(c, colecta.fecha_colecta);
@@ -2305,12 +2320,12 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
     }
     for (const colecta of todas) {
       if (!colecta.reversada) continue;
-      const c = corteCaja(colecta.caja);
+      const c = corteCaja(colecta);
       c.reversadas++;
       marcarHora(c, colecta.fecha_colecta);
     }
     for (const m of movimientosAhorro) {
-      const c = corteCaja(m.caja);
+      const c = corteCaja(m);
       const bs = Number(m.monto_bs);
       const usd = Number(m.monto_usd);
       if (m.tipo_movimiento === 'retiro') { c.ahorro_retiros_bs += bs; c.ahorro_retiros_usd += usd; }
@@ -2321,7 +2336,7 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
       marcarHora(c, m.fecha_movimiento);
     }
     for (const a of abonosSueltos) {
-      const c = corteCaja(a.caja);
+      const c = corteCaja(a);
       if (!a.reversado) {
         c.abonos_prestamo_bs += Number(a.monto_bs);
         c.abonos_prestamo_usd += Number(a.monto_usd);
@@ -2358,8 +2373,11 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
         otros_movimientos: c.otros_movimientos,
         ultimo_movimiento: c.ultimo_movimiento,
       }))
-      // Las cajas en su orden; "sin caja" al final
-      .sort((a, b) => (a.clave === 'sin' ? 1 : b.clave === 'sin' ? -1 : Number(a.clave) - Number(b.clave)));
+      // Las cajas en su orden, luego el Cajero Digital y "sin caja" al final
+      .sort((a, b) => {
+        const orden = (k: string) => (k === 'sin' ? 1e9 : k === 'digital' ? 1e8 : Number(k));
+        return orden(a.clave) - orden(b.clave);
+      });
 
     // Detalle con NOMBRES: el cliente lo pidió para poder rastrear diferencias
     // en el consolidado sin tener que cruzar contra otro listado. Con la caja,
@@ -2373,7 +2391,7 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
         codigo_socio: c.socio.codigo_socio,
         socio: nombreEnMayusculas(`${c.socio.apellido}, ${c.socio.nombre}`),
         oficina: c.ubicacion ? etiquetaFeria(c.ubicacion) : null,
-        caja: c.caja?.nombre ?? null,
+        caja: cajaDe(c).clave === 'sin' ? null : cajaDe(c).nombre,
         colector: c.usuario.nombre_completo || c.usuario.username,
         canal: c.canal,
         semanas: c.semanas_cobradas,
@@ -2398,7 +2416,7 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
         referencia: m.cuenta.numero_cuenta,
         codigo_socio: m.cuenta.socio.codigo_socio,
         socio: nombreEnMayusculas(`${m.cuenta.socio.apellido}, ${m.cuenta.socio.nombre}`),
-        caja: m.caja?.nombre ?? null,
+        caja: cajaDe(m).clave === 'sin' ? null : cajaDe(m).nombre,
         usuario: m.usuario ? m.usuario.nombre_completo || m.usuario.username : null,
         monto_usd: Number(m.monto_usd),
         monto_bs: Number(m.monto_bs),

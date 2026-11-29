@@ -88,6 +88,9 @@ const etiquetaServicio: Record<string, string> = {
 export default function ColectaReportesPage() {
   // Toda impresion pasa por la vista previa (pedido de la cooperativa, 16/11)
   const [vistaPrevia, setVistaPrevia] = useState(false)
+  // Cierre por caja completa (29/11): el movimiento global de cada caja en el
+  // periodo, sumando a todos los que atendieron en ella
+  const [vistaCierre, setVistaCierre] = useState(false)
   const navegar = useNavigate()
   const [vista, setVista] = useState<Vista>('servicios')
   const [modoPeriodo, setModoPeriodo] = useState<ModoPeriodo>('rango')
@@ -129,7 +132,9 @@ export default function ColectaReportesPage() {
       } else if (vista === 'caja') {
         const r = await colectaService.obtenerReporteCaja({
           ...periodo,
-          ...(cajaFiltro ? { caja_id: cajaFiltro === 'sin' ? 'sin' : Number(cajaFiltro) } : {}),
+          ...(cajaFiltro
+            ? { caja_id: cajaFiltro === 'sin' || cajaFiltro === 'digital' ? cajaFiltro : Number(cajaFiltro) }
+            : {}),
         })
         if (r.success) {
           setCaja(r.data)
@@ -313,7 +318,8 @@ export default function ColectaReportesPage() {
                     {c.nombre}
                   </option>
                 ))}
-                <option value="sin">Sin caja (Admin)</option>
+                <option value="digital">Cajero Digital</option>
+                <option value="sin">Sin caja (anteriores al 28/11)</option>
               </select>
             </label>
           )}
@@ -492,11 +498,22 @@ export default function ColectaReportesPage() {
           */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold text-neutral-900">Por caja</h2>
-            <p className="flex items-center gap-1.5 text-xs text-neutral-500">
-              <Clock className="h-3.5 w-3.5" />
-              {actualizadoA ? `Actualizado a las ${hora(actualizadoA.toISOString())}` : '—'}
-              {incluyeHoy && ' · se actualiza solo cada minuto'}
-            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="flex items-center gap-1.5 text-xs text-neutral-500">
+                <Clock className="h-3.5 w-3.5" />
+                {actualizadoA ? `Actualizado a las ${hora(actualizadoA.toISOString())}` : '—'}
+                {incluyeHoy && ' · se actualiza solo cada minuto'}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!caja || caja.por_caja.length === 0}
+                onClick={() => setVistaCierre(true)}
+              >
+                <FileDown className="h-4 w-4" />
+                Imprimir cierre por caja
+              </Button>
+            </div>
           </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {(caja?.por_caja ?? []).length === 0 && (
@@ -798,6 +815,38 @@ export default function ColectaReportesPage() {
             </Card>
           )}
 
+          {vistaCierre ? (
+            <PrintableListado
+              vistaPrevia
+              onCerrarVistaPrevia={() => setVistaCierre(false)}
+              titulo="Cierre por caja"
+              subtitulo={`Movimiento global de cada caja · ${rango}`}
+              tituloFiltros="Periodo"
+              filtros={[{ label: 'Periodo', value: rango }]}
+              resumenes={[
+                { label: 'Personas atendidas', value: String(caja?.consolidado.personas ?? 0) },
+                { label: 'Cobros de colecta', value: String(caja?.consolidado.operaciones ?? 0) },
+                { label: 'Total colecta Bs', value: money(caja?.consolidado.total_bs ?? 0) },
+              ]}
+              columnas={['Caja', 'Personas', 'Cobros', 'Reversados', 'Ahorro', 'Funeraria', 'Salud', 'Préstamo', 'Total colecta', 'Depósitos ahorro', 'Retiros ahorro', 'Abonos préstamo', 'Último mov.']}
+              filas={(caja?.por_caja ?? []).map((c) => [
+                c.nombre,
+                String(c.totales.personas),
+                String(c.totales.operaciones),
+                String(c.reversadas),
+                money(c.totales.ahorro_bs),
+                money(c.totales.funeraria_bs),
+                money(c.totales.salud_bs),
+                money(c.totales.prestamos_bs),
+                money(c.totales.total_bs),
+                money(c.ahorro_depositos_bs),
+                c.ahorro_retiros_bs ? `-${money(c.ahorro_retiros_bs)}` : money(0),
+                money(c.abonos_prestamo_bs),
+                hora(c.ultimo_movimiento),
+              ])}
+              nota="Montos en bolívares. Los reversados no suman. El detalle de cada movimiento está en la vista Cuadre de caja."
+            />
+          ) : (
           <PrintableListado
             vistaPrevia={vistaPrevia}
             onCerrarVistaPrevia={() => setVistaPrevia(false)}
@@ -811,8 +860,10 @@ export default function ColectaReportesPage() {
                   cajaFiltro === ''
                     ? 'Todas'
                     : cajaFiltro === 'sin'
-                      ? 'Sin caja (Admin)'
-                      : (cajas.find((c) => String(c.id) === cajaFiltro)?.nombre ?? cajaFiltro),
+                      ? 'Sin caja (anteriores al 28/11)'
+                      : cajaFiltro === 'digital'
+                        ? 'Cajero Digital'
+                        : (cajas.find((c) => String(c.id) === cajaFiltro)?.nombre ?? cajaFiltro),
               },
             ]}
             resumenes={[
@@ -840,6 +891,7 @@ export default function ColectaReportesPage() {
               d.reversada ? 'Reversada' : 'Cobrada',
             ])}
           />
+          )}
         </>
       )}
 

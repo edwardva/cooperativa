@@ -80,6 +80,14 @@ class AuthService {
         throw new UnauthorizedError('La caja seleccionada no existe o está inactiva')
       }
       caja = { id: encontrada.id, codigo: encontrada.codigo, nombre: encontrada.nombre }
+    } else {
+      // "Admin" (entrar sin elegir caja) cuenta siempre como caja 1, que es la
+      // oficina principal: confirmado por la cooperativa el 29/11
+      const caja1 = await prisma.caja.findUnique({
+        where: { codigo: 'caja1' },
+        select: { id: true, codigo: true, nombre: true, estado: true },
+      })
+      if (caja1?.estado) caja = { id: caja1.id, codigo: caja1.codigo, nombre: caja1.nombre }
     }
 
     // Generar JWT token
