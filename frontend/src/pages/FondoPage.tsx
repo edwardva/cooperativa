@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, AlertTriangle, CheckCircle2, HandCoins, Loader2, Plus, Printer, Search, X } from 'lucide-react'
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, HandCoins, Loader2, Plus, Printer, Search, X } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { esReversableHoy } from '../utils/reversoDelDia'
@@ -163,6 +163,14 @@ export default function FondoPage() {
   const [hasta, setHasta] = useState(hoyISO)
   const [tipo, setTipo] = useState<'' | 'ingreso' | 'egreso'>('')
   const [movs, setMovs] = useState<Awaited<ReturnType<typeof fondoService.obtenerMovimientos>> | null>(null)
+  // En pantalla de 10 en 10, los más recientes primero (01/12). Los totales
+  // del período y el listado impreso siguen tomando todos.
+  const POR_PAGINA = 10
+  const [paginaMov, setPaginaMov] = useState(1)
+  useEffect(() => setPaginaMov(1), [movs])
+  const totalMovs = movs?.movimientos.length ?? 0
+  const paginasMov = Math.max(1, Math.ceil(totalMovs / POR_PAGINA))
+  const movsPagina = (movs?.movimientos ?? []).slice((paginaMov - 1) * POR_PAGINA, paginaMov * POR_PAGINA)
   const [cargandoMovs, setCargandoMovs] = useState(false)
 
   const cargarMovimientos = useCallback(async () => {
@@ -612,7 +620,7 @@ export default function FondoPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(movs?.movimientos ?? []).map((m) => (
+                    {movsPagina.map((m) => (
                       // Reversado: sin tachar, basta la etiqueta (pedido de la cooperativa, 01/12)
                       <tr key={m.id} className={`border-t border-neutral-100 ${m.reversado ? 'bg-red-50/40 text-neutral-500' : ''}`}>
                         <td className="px-4 py-2">{m.id}</td>
@@ -674,6 +682,24 @@ export default function FondoPage() {
                     )}
                   </tbody>
                 </table>
+              )}
+              {totalMovs > POR_PAGINA && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 px-4 py-3 text-sm text-neutral-600">
+                  <span>
+                    Mostrando {(paginaMov - 1) * POR_PAGINA + 1}–{Math.min(paginaMov * POR_PAGINA, totalMovs)} de {totalMovs} movimientos
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="outline" disabled={paginaMov <= 1} onClick={() => setPaginaMov(paginaMov - 1)}>
+                      <ChevronLeft className="h-4 w-4" />
+                      Más recientes
+                    </Button>
+                    <span className="tabular-nums">Página {paginaMov} de {paginasMov}</span>
+                    <Button size="sm" variant="outline" disabled={paginaMov >= paginasMov} onClick={() => setPaginaMov(paginaMov + 1)}>
+                      Más antiguos
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
               )}
             </Card>
           </div>
