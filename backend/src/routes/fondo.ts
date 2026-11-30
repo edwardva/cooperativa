@@ -11,7 +11,7 @@ import { authorize } from '../middleware/authorize';
 import { BadRequestError, NotFoundError } from '../middleware/errorHandler';
 import { registrarAuditoria } from '../services/auditoriaService';
 import { resolverTasa } from '../services/tasaCambioService';
-import { exigirPermisoSiEsDeDiaAnterior } from '../utils/reversoDelDia';
+import { exigirReversoDelDia } from '../utils/reversoDelDia';
 import { fechaDia } from '../utils/fechaDia';
 import {
   registrarEgreso,
@@ -315,14 +315,14 @@ router.post('/egresos', authorize('fondo', 'create'), async (req: Request, res: 
   }
 });
 
-/** Reversar: los del día cualquier cajero con permiso; los de otro día, la caja 99 */
+/** Reversar: sólo los movimientos del día en curso (01/12) */
 router.post('/movimientos/:id/reversar', authorize('fondo', 'delete'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = Number(req.params.id);
     const { motivo } = cuerpo(z.object({ motivo: z.string().trim().min(5, 'Escriba el motivo del reverso').max(500) }), req);
     const m = await prisma.fondoMovimiento.findUnique({ where: { id }, select: { fecha: true } });
     if (!m) throw new NotFoundError('Movimiento no encontrado');
-    await exigirPermisoSiEsDeDiaAnterior(req, 'fondo', m.fecha);
+    exigirReversoDelDia(m.fecha);
     const r = await prisma.$transaction(async (tx) => {
       const rev = await reversarMovimiento(tx, id, motivo, req.user!.userId);
       await registrarAuditoria(tx, { req, accion: 'REVERSAR_FONDO', modulo: 'fondo', registro_id: id, despues: { motivo } });

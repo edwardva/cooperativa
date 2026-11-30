@@ -1,29 +1,33 @@
 // ============================================
 // COOPERATIVA EL TRIUNFO - UTILIDAD
-// Reversos de días anteriores
+// Reversos: sólo del día en curso
 // ============================================
 //
-// Confirmado por la cooperativa: cualquier cajero reversa los cobros y abonos
-// del día, explicando el motivo. Anular o modificar pagos de fechas pasadas lo
-// hace sólo la "caja 99" (administración). En el sistema es la acción
-// `reversar_anterior` del módulo, que tiene el rol admin.
+// Regla de la cooperativa (01/12): en todo el sistema (colecta, préstamos,
+// fondo, multas, salud por feria) sólo se reversan o anulan los movimientos
+// del día en curso. Los de días anteriores NO se reversan, ni siquiera la
+// caja 99: antes ella podía, con la acción `reversar_anterior`; esa excepción
+// se quitó.
+//
+// El día es el de Venezuela: el servidor corre en UTC y, con la hora del
+// servidor, después de las 8 p. m. ya contaba como el día siguiente.
 
-import type { Request } from 'express';
 import { ForbiddenError } from '../middleware/errorHandler';
-import { tienePermiso } from '../middleware/authorize';
 
-export const ACCION_REVERSAR_ANTERIOR = 'reversar_anterior';
+const ZONA = 'America/Caracas';
 
-/** El movimiento es de un día calendario anterior a hoy */
-export const esDeDiaAnterior = (fecha: Date, hoy: Date = new Date()): boolean =>
-  new Date(fecha.getFullYear(), fecha.getMonth(), fecha.getDate()) <
-  new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+/** 'AAAA-MM-DD' del día en Venezuela */
+const diaVenezuela = (fecha: Date): string =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: ZONA, year: 'numeric', month: '2-digit', day: '2-digit' }).format(fecha);
 
-export const exigirPermisoSiEsDeDiaAnterior = async (req: Request, modulo: string, fecha: Date): Promise<void> => {
-  if (!esDeDiaAnterior(fecha)) return;
-  if (await tienePermiso(req.user!.rolId, modulo, ACCION_REVERSAR_ANTERIOR)) return;
+/** El movimiento es de un día calendario (de Venezuela) anterior a hoy */
+export const esDeDiaAnterior = (fecha: Date, hoy: Date = new Date()): boolean => diaVenezuela(fecha) < diaVenezuela(hoy);
+
+/** Rechaza el reverso si el movimiento no es de hoy */
+export const exigirReversoDelDia = (fecha: Date, hoy: Date = new Date()): void => {
+  if (!esDeDiaAnterior(fecha, hoy)) return;
+  const [a, m, d] = diaVenezuela(fecha).split('-');
   throw new ForbiddenError(
-    `El movimiento es del ${fecha.toLocaleDateString('es-VE')}. ` +
-      'Los reversos de días anteriores los hace sólo la caja 99 (administración).'
+    `El movimiento es del ${d}/${m}/${a}. Sólo se pueden reversar movimientos del día de hoy.`
   );
 };

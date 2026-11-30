@@ -18,6 +18,7 @@
 import type { Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
+import { exigirReversoDelDia } from '../utils/reversoDelDia';
 import { z } from 'zod';
 import { BadRequestError, ConflictError, NotFoundError } from '../middleware/errorHandler';
 import { registrarAuditoria } from '../services/auditoriaService';
@@ -516,6 +517,9 @@ export const anularPago = async (req: Request, res: Response): Promise<void> => 
       await bloquearFeria(tx, existe.feria_id);
       const pago = await tx.pagoSaludFeria.findUniqueOrThrow({ where: { id }, include: { periodo: true, periodo_hasta: true } });
       if (pago.estado === 'anulado') throw new ConflictError('Este pago ya fue anulado');
+      // Sólo los pagos registrados hoy (01/12). Se mira cuándo se registró,
+      // no la fecha de pago, que se escribe a mano
+      exigirReversoDelDia(pago.created_at);
 
       await tx.pagoSaludFeria.update({
         where: { id },

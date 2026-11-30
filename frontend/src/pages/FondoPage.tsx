@@ -10,9 +10,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, AlertTriangle, CheckCircle2, HandCoins, Loader2, Plus, Printer, Search, X } from 'lucide-react'
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, HandCoins, Loader2, Plus, Printer, Search, X } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
+import { esReversableHoy } from '../utils/reversoDelDia'
 import { Modal } from '../components/ui/Modal'
 import { PrintableListado } from '../components/print/PrintableListado'
 import * as fondoService from '../services/fondoService'
@@ -162,6 +163,14 @@ export default function FondoPage() {
   const [hasta, setHasta] = useState(hoyISO)
   const [tipo, setTipo] = useState<'' | 'ingreso' | 'egreso'>('')
   const [movs, setMovs] = useState<Awaited<ReturnType<typeof fondoService.obtenerMovimientos>> | null>(null)
+  // En pantalla de 10 en 10, los más recientes primero (01/12). Los totales
+  // del período y el listado impreso siguen tomando todos.
+  const POR_PAGINA = 10
+  const [paginaMov, setPaginaMov] = useState(1)
+  useEffect(() => setPaginaMov(1), [movs])
+  const totalMovs = movs?.movimientos.length ?? 0
+  const paginasMov = Math.max(1, Math.ceil(totalMovs / POR_PAGINA))
+  const movsPagina = (movs?.movimientos ?? []).slice((paginaMov - 1) * POR_PAGINA, paginaMov * POR_PAGINA)
   const [cargandoMovs, setCargandoMovs] = useState(false)
 
   const cargarMovimientos = useCallback(async () => {
@@ -611,8 +620,9 @@ export default function FondoPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(movs?.movimientos ?? []).map((m) => (
-                      <tr key={m.id} className={`border-t border-neutral-100 ${m.reversado ? 'text-neutral-400 line-through' : ''}`}>
+                    {movsPagina.map((m) => (
+                      // Reversado: sin tachar, basta la etiqueta (pedido de la cooperativa, 01/12)
+                      <tr key={m.id} className={`border-t border-neutral-100 ${m.reversado ? 'bg-red-50/40 text-neutral-500' : ''}`}>
                         <td className="px-4 py-2">{m.id}</td>
                         <td className="px-4 py-2 whitespace-nowrap">{new Date(m.fecha).toLocaleString('es-VE')}</td>
                         <td className="px-4 py-2">
@@ -620,6 +630,14 @@ export default function FondoPage() {
                             {m.tipo === 'ingreso' ? 'Ingreso' : 'Aporte'}
                           </span>
                           {m.concepto.nombre}
+                          {m.reversado && (
+                            <span
+                              className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700"
+                              title={m.motivo_reverso ?? undefined}
+                            >
+                              Reversado
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-2 uppercase">
                           {m.tipo === 'egreso' && m.socio ? (
@@ -642,7 +660,6 @@ export default function FondoPage() {
                               Gasto Bs {money(m.gasto_total_bs)} · el fondo cubre {money(m.porcentaje)} %
                             </span>
                           )}
-                          {m.reversado && <span className="block text-xs text-red-600 no-underline">Reversado: {m.motivo_reverso}</span>}
                         </td>
                         <td className="px-4 py-2 text-right">
                           <span className={m.tipo === 'egreso' ? 'text-amber-700' : ''}>{m.tipo === 'egreso' ? '−' : ''}</span>
@@ -651,7 +668,7 @@ export default function FondoPage() {
                         <td className="px-4 py-2 text-right">
                           <div className="flex justify-end gap-1">
                             <Button size="sm" variant="ghost" onClick={() => { setComprobante(m); setRecienRegistrado(false); setVistaPrevia(true) }}>Comprobante</Button>
-                            {puedeReversar && !m.reversado && (
+                            {puedeReversar && !m.reversado && esReversableHoy(m.fecha) && (
                               <Button size="sm" variant="ghost" onClick={() => void reversar(m)}>Reversar</Button>
                             )}
                           </div>
@@ -665,6 +682,24 @@ export default function FondoPage() {
                     )}
                   </tbody>
                 </table>
+              )}
+              {totalMovs > POR_PAGINA && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 px-4 py-3 text-sm text-neutral-600">
+                  <span>
+                    Mostrando {(paginaMov - 1) * POR_PAGINA + 1}–{Math.min(paginaMov * POR_PAGINA, totalMovs)} de {totalMovs} movimientos
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="outline" disabled={paginaMov <= 1} onClick={() => setPaginaMov(paginaMov - 1)}>
+                      <ChevronLeft className="h-4 w-4" />
+                      Más recientes
+                    </Button>
+                    <span className="tabular-nums">Página {paginaMov} de {paginasMov}</span>
+                    <Button size="sm" variant="outline" disabled={paginaMov >= paginasMov} onClick={() => setPaginaMov(paginaMov + 1)}>
+                      Más antiguos
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
               )}
             </Card>
           </div>
@@ -789,10 +824,15 @@ export default function FondoPage() {
                 ) : (
                   <ul className="divide-y divide-neutral-100 text-sm">
                     {historial.map((h) => (
-                      <li key={h.id} className={`flex flex-wrap justify-between gap-2 py-1.5 ${h.reversado ? 'text-neutral-400 line-through' : ''}`}>
+                      <li key={h.id} className={`flex flex-wrap justify-between gap-2 py-1.5 ${h.reversado ? 'text-neutral-500' : ''}`}>
                         <span>
                           {new Date(h.fecha).toLocaleDateString('es-VE')} · {h.concepto.nombre} · {h.descripcion}
                           {h.beneficiario ? ` (para ${h.beneficiario.nombre})` : ''}
+                          {h.reversado && (
+                            <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700" title={h.motivo_reverso ?? undefined}>
+                              Reversado
+                            </span>
+                          )}
                         </span>
                         <Bs bs={h.monto_bs} />
                       </li>

@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Ban, CheckCircle2, FileSpreadsheet, FileText, HeartPulse, Loader2, Printer, Search, X } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
+import { esReversableHoy } from '../utils/reversoDelDia'
 import { Badge } from '../components/ui/Badge'
 import { Drawer } from '../components/ui/Drawer'
 import { PrintableListado } from '../components/print/PrintableListado'
@@ -842,7 +843,7 @@ export default function SaludFeriaPage() {
         description={detallePago ? `${detallePago.etiqueta_periodos} · pagado el ${dia(detallePago.fecha_pago)}` : undefined}
         width="xl"
         footer={
-          detallePago && detallePago.estado === 'vigente' && puedeAnular && anulacion === null ? (
+          detallePago && detallePago.estado === 'vigente' && puedeAnular && esReversableHoy(detallePago.created_at) && anulacion === null ? (
             <div className="flex justify-end">
               <Button variant="danger" onClick={() => { setErrorAnulacion(''); setAnulacion('') }}>
                 <Ban className="h-4 w-4" />

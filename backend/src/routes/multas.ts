@@ -15,7 +15,7 @@ import { BadRequestError } from '../middleware/errorHandler';
 import { registrarAuditoria } from '../services/auditoriaService';
 import { resolverTasa } from '../services/tasaCambioService';
 import { redondear } from '../services/cobroSemanalService';
-import { exigirPermisoSiEsDeDiaAnterior } from '../utils/reversoDelDia';
+import { exigirReversoDelDia } from '../utils/reversoDelDia';
 import {
   FORMAS_PAGO_MULTA,
   anosAdeudados,
@@ -232,14 +232,14 @@ router.post('/cobrar', authorize('multas', 'create'), async (req: Request, res: 
   }
 });
 
-/** Reversar un cobro de multa: del día, cualquier cajero; de otro día, la caja 99 */
+/** Reversar un cobro de multa: sólo los del día en curso (01/12) */
 router.post('/:id/reversar', authorize('multas', 'delete'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = Number(req.params.id);
     const { motivo } = cuerpo(z.object({ motivo: z.string().trim().min(5, 'Escriba el motivo del reverso').max(500) }), req);
     const multa = await prisma.multaAsamblea.findUnique({ where: { id }, select: { fecha_pago: true } });
     if (!multa) throw new BadRequestError('Multa no encontrada');
-    await exigirPermisoSiEsDeDiaAnterior(req, 'multas', multa.fecha_pago);
+    exigirReversoDelDia(multa.fecha_pago);
 
     const reversada = await prisma.$transaction(async (tx) => {
       const r = await reversarMulta(tx, id, motivo, req.user!.userId);

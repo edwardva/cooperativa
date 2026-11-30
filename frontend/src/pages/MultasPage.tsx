@@ -16,6 +16,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { AlertCircle, CheckCircle2, Gavel, Loader2, Printer, Search, X } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
+import { esReversableHoy } from '../utils/reversoDelDia'
 import { PrintableListado } from '../components/print/PrintableListado'
 import * as multasService from '../services/multasService'
 import type { FormaPagoMulta, MultaPagada, SocioMulta } from '../services/multasService'
@@ -560,7 +561,7 @@ export default function MultasPage() {
                     <td className="px-4 py-2 text-right">
                       <div className="flex justify-end gap-1">
                         <Button size="sm" variant="ghost" onClick={() => setRecibo(p)}>Recibo</Button>
-                        {puedeReversar && p.estado === 'pagada' && (
+                        {puedeReversar && p.estado === 'pagada' && esReversableHoy(p.fecha_pago) && (
                           <Button size="sm" variant="ghost" onClick={() => void reversar(p)}>Reversar</Button>
                         )}
                       </div>
