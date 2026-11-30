@@ -612,7 +612,8 @@ export default function FondoPage() {
                   </thead>
                   <tbody>
                     {(movs?.movimientos ?? []).map((m) => (
-                      <tr key={m.id} className={`border-t border-neutral-100 ${m.reversado ? 'text-neutral-400 line-through' : ''}`}>
+                      // Reversado: sin tachar, basta la etiqueta (pedido de la cooperativa, 01/12)
+                      <tr key={m.id} className={`border-t border-neutral-100 ${m.reversado ? 'bg-red-50/40 text-neutral-500' : ''}`}>
                         <td className="px-4 py-2">{m.id}</td>
                         <td className="px-4 py-2 whitespace-nowrap">{new Date(m.fecha).toLocaleString('es-VE')}</td>
                         <td className="px-4 py-2">
@@ -620,6 +621,14 @@ export default function FondoPage() {
                             {m.tipo === 'ingreso' ? 'Ingreso' : 'Aporte'}
                           </span>
                           {m.concepto.nombre}
+                          {m.reversado && (
+                            <span
+                              className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700"
+                              title={m.motivo_reverso ?? undefined}
+                            >
+                              Reversado
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-2 uppercase">
                           {m.tipo === 'egreso' && m.socio ? (
@@ -642,7 +651,6 @@ export default function FondoPage() {
                               Gasto Bs {money(m.gasto_total_bs)} · el fondo cubre {money(m.porcentaje)} %
                             </span>
                           )}
-                          {m.reversado && <span className="block text-xs text-red-600 no-underline">Reversado: {m.motivo_reverso}</span>}
                         </td>
                         <td className="px-4 py-2 text-right">
                           <span className={m.tipo === 'egreso' ? 'text-amber-700' : ''}>{m.tipo === 'egreso' ? '−' : ''}</span>
@@ -789,10 +797,15 @@ export default function FondoPage() {
                 ) : (
                   <ul className="divide-y divide-neutral-100 text-sm">
                     {historial.map((h) => (
-                      <li key={h.id} className={`flex flex-wrap justify-between gap-2 py-1.5 ${h.reversado ? 'text-neutral-400 line-through' : ''}`}>
+                      <li key={h.id} className={`flex flex-wrap justify-between gap-2 py-1.5 ${h.reversado ? 'text-neutral-500' : ''}`}>
                         <span>
                           {new Date(h.fecha).toLocaleDateString('es-VE')} · {h.concepto.nombre} · {h.descripcion}
                           {h.beneficiario ? ` (para ${h.beneficiario.nombre})` : ''}
+                          {h.reversado && (
+                            <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700" title={h.motivo_reverso ?? undefined}>
+                              Reversado
+                            </span>
+                          )}
                         </span>
                         <Bs bs={h.monto_bs} />
                       </li>
