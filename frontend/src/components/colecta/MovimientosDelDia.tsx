@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Loader2, Undo2, AlertTriangle, X, Search, Clock } from 'lucide-react'
 import { Card } from '../ui/Card'
 import { Button } from '../ui/Button'
+import { esReversableHoy } from '../../utils/reversoDelDia'
 import * as colectaService from '../../services/colectaService'
 import type { Colecta } from '../../services/colectaService'
 import { getErrorMessage } from '../../services/api'
@@ -211,7 +212,7 @@ export const MovimientosDelDia = ({ onCambio, socio, onVerTodos }: Props) => {
               <p className="text-xs tabular-nums text-neutral-500">
                 {money(Number(ultimo.monto_total_bs))} Bs
               </p>
-              {puedeReversar && (
+              {puedeReversar && esReversableHoy(ultimo.fecha_colecta) && (
                 <Button
                   variant="danger"
                   size="sm"
@@ -338,7 +339,7 @@ export const MovimientosDelDia = ({ onCambio, socio, onVerTodos }: Props) => {
                       </p>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right">
-                      {puedeReversar && (
+                      {puedeReversar && esReversableHoy(colecta.fecha_colecta) && (
                         <Button variant="ghost" size="sm" onClick={() => abrirReverso(colecta)}>
                           <Undo2 className="h-4 w-4" />
                           Reversar

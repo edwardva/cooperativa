@@ -19,7 +19,7 @@ import { prisma } from '../lib/prisma';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../middleware/errorHandler';
-import { exigirPermisoSiEsDeDiaAnterior } from '../utils/reversoDelDia';
+import { exigirReversoDelDia } from '../utils/reversoDelDia';
 import { normalizarCedula } from '../utils/cedula';
 import { distribuirAbono } from '../utils/amortizacion';
 import { resolverTasa } from '../services/tasaCambioService';
@@ -1676,8 +1676,8 @@ export const reversarColecta = async (req: Request, res: Response): Promise<void
     if (!colecta) throw new NotFoundError('Colecta no encontrada');
     if (colecta.reversada) throw new ConflictError('Esta colecta ya fue reversada');
 
-    // Cualquier cajero reversa lo del día; días anteriores, sólo la caja 99
-    await exigirPermisoSiEsDeDiaAnterior(req, 'colecta', colecta.fecha_colecta);
+    // Sólo los cobros del día en curso; los de días anteriores no (01/12)
+    exigirReversoDelDia(colecta.fecha_colecta);
 
     // ¿Quedó dentro de un cierre de caja ya hecho?
     const cierrePosterior = await prisma.cierreCaja.findFirst({

@@ -29,14 +29,15 @@ export const PERMISOS_POR_ROL: Record<string, Record<string, string[]>> = {
     ahorro: TODO,
     funeraria: TODO,
     salud: TODO,
-    // La caja 99: única que reversa movimientos de días anteriores
+    // `reversar_anterior` marca a la caja 99. Desde el 01/12 NADIE reversa
+    // movimientos de días anteriores (utils/reversoDelDia.ts); en colecta se
+    // sigue usando para levantar una suspensión antes de tiempo (Morosidad)
     prestamos: [...TODO, 'approve', 'reversar_anterior'],
     colecta: [...TODO, 'reversar_anterior'],
     asambleas: TODO,
-    // Multas por inasistencia: cobrar, reversar y fijar el monto. La caja 99
-    // reversa las de días anteriores
+    // Multas por inasistencia: cobrar, reversar (sólo del día) y fijar el monto
     multas: [...TODO, 'reversar_anterior'],
-    // Fondo de los trabajadores: la caja 99 reversa los de días anteriores
+    // Fondo de los trabajadores
     fondo: [...TODO, 'reversar_anterior'],
     semanas_colecta: TODO,
     tipos_cuenta: TODO,

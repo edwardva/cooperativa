@@ -15,7 +15,7 @@ import { prisma } from '../lib/prisma';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../middleware/errorHandler';
-import { exigirPermisoSiEsDeDiaAnterior } from '../utils/reversoDelDia';
+import { exigirReversoDelDia } from '../utils/reversoDelDia';
 // `calcularMora` sólo se usa con los préstamos anteriores al cálculo nuevo
 import { calcularMora, distribuirAbono } from '../utils/amortizacion';
 import { ponerInteresAlDia, usaInteresDiario } from '../services/interesPrestamoService';
@@ -988,8 +988,8 @@ export const reversarAbono = async (req: Request, res: Response): Promise<void> 
         );
       }
       if (prestamo.estado === 'cancelado') throw new ConflictError('El préstamo está cancelado');
-      // Cualquier cajero reversa lo del día; días anteriores, sólo la caja 99
-      await exigirPermisoSiEsDeDiaAnterior(req, 'prestamos', abono.fecha_abono);
+      // Sólo los abonos del día en curso; los de días anteriores no (01/12)
+      exigirReversoDelDia(abono.fecha_abono);
       // Si el abono había saldado el préstamo, la deuda se reabre y los fiadores
       // ya liberados siguen liberados: la cooperativa confirmó que no se les
       // vuelve a bloquear el ahorro.

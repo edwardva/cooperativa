@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertCircle, AlertTriangle, CheckCircle2, HandCoins, Loader2, Plus, Printer, Search, X } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
+import { esReversableHoy } from '../utils/reversoDelDia'
 import { Modal } from '../components/ui/Modal'
 import { PrintableListado } from '../components/print/PrintableListado'
 import * as fondoService from '../services/fondoService'
@@ -651,7 +652,7 @@ export default function FondoPage() {
                         <td className="px-4 py-2 text-right">
                           <div className="flex justify-end gap-1">
                             <Button size="sm" variant="ghost" onClick={() => { setComprobante(m); setRecienRegistrado(false); setVistaPrevia(true) }}>Comprobante</Button>
-                            {puedeReversar && !m.reversado && (
+                            {puedeReversar && !m.reversado && esReversableHoy(m.fecha) && (
                               <Button size="sm" variant="ghost" onClick={() => void reversar(m)}>Reversar</Button>
                             )}
                           </div>

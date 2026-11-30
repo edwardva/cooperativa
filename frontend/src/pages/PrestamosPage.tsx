@@ -32,6 +32,7 @@ import {
 import { Card } from '../components/ui/Card'
 import { DiferencialCambiario } from '../components/prestamos/DiferencialCambiario'
 import { Button } from '../components/ui/Button'
+import { esReversableHoy } from '../utils/reversoDelDia'
 import { Badge } from '../components/ui/Badge'
 import { PrintableListado } from '../components/print/PrintableListado'
 import { PrintableLibretaPrestamo } from '../components/print/PrintableLibretaPrestamo'
@@ -1119,7 +1120,8 @@ export default function PrestamosPage() {
                             </p>
                           ) : (
                             puedeReversar &&
-                            detalle.estado !== 'cancelado' && (
+                            detalle.estado !== 'cancelado' &&
+                            esReversableHoy(a.fecha_abono) && (
                               <button
                                 onClick={() => setAbonoAReversar(a)}
                                 className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-red-700 hover:underline"
