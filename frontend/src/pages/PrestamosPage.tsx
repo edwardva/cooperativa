@@ -19,6 +19,7 @@ import {
   Loader2,
   AlertTriangle,
   X,
+  Eye,
   Calculator,
   TrendingDown,
   CheckCircle2,
@@ -31,6 +32,7 @@ import {
 } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { DiferencialCambiario } from '../components/prestamos/DiferencialCambiario'
+import { FichaFiador } from '../components/prestamos/FichaFiador'
 import { Button } from '../components/ui/Button'
 import { esReversableHoy } from '../utils/reversoDelDia'
 import { Badge } from '../components/ui/Badge'
@@ -117,6 +119,9 @@ export default function PrestamosPage() {
   const [inicialBs, setInicialBs] = useState('')
   const [simulacion, setSimulacion] = useState<Simulacion | null>(null)
   const [fiadores, setFiadores] = useState<{ socio: Socio; monto: string }[]>([])
+  // Ficha del fiador en ventana: al buscarlo, antes de agregarlo, y para
+  // volver a verla desde la lista (01/12)
+  const [fichaFiador, setFichaFiador] = useState<{ socio: Socio; soloVer: boolean } | null>(null)
   const [cedulaFiador, setCedulaFiador] = useState('')
   const [guardando, setGuardando] = useState(false)
   const [errorForm, setErrorForm] = useState('')
@@ -249,8 +254,8 @@ export default function PrestamosPage() {
           setErrorForm('Ese fiador ya esta en la lista')
           return
         }
-        setFiadores((prev) => [...prev, { socio: encontrado, monto: '' }])
-        setCedulaFiador('')
+        // Primero se ve su ficha y ahí se escribe con cuánto respalda
+        setFichaFiador({ socio: encontrado, soloVer: false })
       }
     } catch (err) {
       setErrorForm(getErrorMessage(err) || 'Error al buscar el socio')
@@ -906,6 +911,14 @@ export default function PrestamosPage() {
                             className="w-32 rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-primary-500"
                           />
                           <button
+                            type="button"
+                            title="Ver cuentas y disponible"
+                            onClick={() => setFichaFiador({ socio: f.socio, soloVer: true })}
+                            className="rounded-lg p-2 text-neutral-500 hover:bg-neutral-100"
+                          >
+                            <Eye className="h-4 w-4" />
+                          </button>
+                          <button
                             onClick={() => setFiadores((prev) => prev.filter((_, j) => j !== i))}
                             className="rounded-lg p-2 text-neutral-400 hover:bg-rose-50 hover:text-rose-600"
                           >
@@ -1291,6 +1304,19 @@ export default function PrestamosPage() {
       )}
 
       {/* ================= MODAL: REVERSO DE ABONO ================= */}
+      {fichaFiador && (
+        <FichaFiador
+          socioId={fichaFiador.socio.id}
+          soloVer={fichaFiador.soloVer}
+          onCerrar={() => setFichaFiador(null)}
+          onAgregar={(montoFiador) => {
+            setFiadores((prev) => [...prev, { socio: fichaFiador.socio, monto: montoFiador }])
+            setCedulaFiador('')
+            setFichaFiador(null)
+          }}
+        />
+      )}
+
       {abonoAReversar && detalle && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
           <Card padding="none" className="w-full max-w-md overflow-hidden border-neutral-200">

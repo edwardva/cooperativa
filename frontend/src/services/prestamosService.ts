@@ -328,3 +328,40 @@ export const obtenerTiposPrestamo = async (): Promise<Respuesta<TipoPrestamo[]>>
   const response = await apiClient.get('/tipos-prestamo')
   return response.data
 }
+
+/** Lo que se ve del fiador al agregarlo: datos, cuentas y lo disponible (01/12) */
+export interface FichaFiador {
+  socio: {
+    id: number
+    codigo_socio: string
+    cedula: string
+    nombre: string
+    apellido: string
+    nombre_completo: string
+    fecha_nacimiento: string | null
+    telefono: string | null
+    email: string | null
+    direccion: string | null
+    estado: string
+    es_trabajador_triunfo: boolean
+    sector: string | null
+  }
+  cuentas: Array<{
+    id: number
+    numero_cuenta: string
+    tipo: string
+    moneda: 'bs' | 'usd'
+    saldo_usd: number
+    saldo_bs: number
+    bloqueado_usd: number
+    disponible_usd: number
+  }>
+  totales: { saldo_usd: number; bloqueado_usd: number; disponible_usd: number }
+  respalda_a: Array<{ numero_prestamo: string; estado: string; deudor: string; garantizado_usd: number; bloqueado_usd: number }>
+  prestamos_propios: Array<{ numero_prestamo: string; tipo: string; estado: string; saldo_capital_usd: number }>
+}
+
+export const obtenerFichaFiador = async (socioId: number) => {
+  const response = await apiClient.get(`/prestamos/fiador/${socioId}`)
+  return response.data as { success: boolean; data: FichaFiador }
+}

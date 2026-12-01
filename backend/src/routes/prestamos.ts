@@ -7,6 +7,7 @@ import { Router } from 'express';
 import {
   aprobarPrestamo,
   rechazarPrestamo,
+  fichaFiador,
   crearPrestamo,
   listarPrestamos,
   obtenerPrestamo,
@@ -42,6 +43,8 @@ router.get('/reportes/cartera', authorize('prestamos', 'read'), reporteCartera);
  * Préstamos vigentes de un socio (lo usa la pantalla de colecta)
  */
 router.get('/socio/:socioId', authorize('prestamos', 'read'), prestamosPorSocio);
+// Lo que se ve del fiador al agregarlo: datos, cuentas y lo disponible
+router.get('/fiador/:socioId', authorize('prestamos', 'read'), fichaFiador);
 
 /**
  * GET /api/prestamos?estado=&socio_id=&busqueda=
