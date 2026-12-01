@@ -96,3 +96,49 @@
     display: none !important;
   }
 }
+
+/*
+ * Pestañas de trabajo (components/layout/AreaDeTrabajo.tsx): en pantalla cada
+ * panel tiene alto fijo, su propio desplazamiento y un transform que hace de
+ * marco a sus ventanas emergentes. Al imprimir eso cortaría el documento a la
+ * altura de la pantalla y lo correría de lugar: se quita todo y la barra de
+ * pestañas no sale. Las pestañas ocultas siguen ocultas (display: none).
+ */
+@media print {
+  .barra-pestanas {
+    display: none !important;
+  }
+  .layout-principal,
+  .layout-columna,
+  .area-trabajo,
+  .pestana-panel,
+  .pestana-scroll {
+    position: static !important;
+    height: auto !important;
+    overflow: visible !important;
+    transform: none !important;
+  }
+}
+
+/*
+ * Dentro de una pestaña, las ventanas emergentes viven en el área de la
+ * pestaña (más baja que la pantalla: arriba están el encabezado y la barra de
+ * pestañas). Sus alturas máximas estaban medidas contra toda la pantalla (vh)
+ * y las más altas quedaban cortadas arriba; aquí se miden contra el panel.
+ */
+@media screen {
+  .pestana-panel .max-h-\[90vh\] {
+    max-height: 90%;
+  }
+  .pestana-panel .max-h-\[92vh\] {
+    max-height: 92%;
+  }
+  .pestana-panel .max-h-\[calc\(100vh-2rem\)\] {
+    max-height: calc(100% - 2rem);
+  }
+}
+@media screen and (min-width: 640px) {
+  .pestana-panel .sm\:max-h-\[calc\(100vh-2rem\)\] {
+    max-height: calc(100% - 2rem);
+  }
+}
