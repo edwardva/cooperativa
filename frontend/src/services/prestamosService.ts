@@ -27,6 +27,8 @@ export interface TipoPrestamo {
   tasa_mora_mensual: string | number
   plazo_maximo_semanas: number
   requiere_fiadores: boolean
+  /** Moneda de la categoría: en divisas no se paga la inicial en bolívares */
+  moneda?: 'BS' | 'USD'
   estado: boolean
 }
 
@@ -47,7 +49,7 @@ export interface CuotaPlan {
 
 /** Condiciones del monto segun la tabla de la cooperativa */
 export interface Simulacion {
-  tipo_prestamo: { id: number; codigo: string; nombre: string }
+  tipo_prestamo: { id: number; codigo: string; nombre: string; moneda?: 'BS' | 'USD' }
   monto_usd: number
   cuotas: number
   dias_por_cuota: number
@@ -135,7 +137,7 @@ export interface Prestamo {
   fecha_desembolso: string
   fecha_vencimiento: string
   socio: SocioResumen
-  tipo_prestamo: { codigo: string; nombre: string }
+  tipo_prestamo: { codigo: string; nombre: string; moneda?: 'BS' | 'USD' }
   _count?: { abonos: number; fiadores: number }
 }
 
@@ -284,6 +286,12 @@ export const crearPrestamo = async (datos: {
 }
 
 /** La reunion de los martes aprueba y entrega el prestamo que no cubre su ahorro */
+/** La reunión no aprueba: queda cancelado y se libera el ahorro de los fiadores */
+export const rechazarPrestamo = async (id: number, motivo: string) => {
+  const response = await apiClient.post(`/prestamos/${id}/rechazar`, { motivo })
+  return response.data as { success: boolean; data: PrestamoDetalle; message?: string }
+}
+
 export const aprobarPrestamo = async (
   id: number,
   datos: {
@@ -319,4 +327,41 @@ export const reversarAbono = async (
 export const obtenerTiposPrestamo = async (): Promise<Respuesta<TipoPrestamo[]>> => {
   const response = await apiClient.get('/tipos-prestamo')
   return response.data
+}
+
+/** Lo que se ve del fiador al agregarlo: datos, cuentas y lo disponible (01/12) */
+export interface FichaFiador {
+  socio: {
+    id: number
+    codigo_socio: string
+    cedula: string
+    nombre: string
+    apellido: string
+    nombre_completo: string
+    fecha_nacimiento: string | null
+    telefono: string | null
+    email: string | null
+    direccion: string | null
+    estado: string
+    es_trabajador_triunfo: boolean
+    sector: string | null
+  }
+  cuentas: Array<{
+    id: number
+    numero_cuenta: string
+    tipo: string
+    moneda: 'bs' | 'usd'
+    saldo_usd: number
+    saldo_bs: number
+    bloqueado_usd: number
+    disponible_usd: number
+  }>
+  totales: { saldo_usd: number; bloqueado_usd: number; disponible_usd: number }
+  respalda_a: Array<{ numero_prestamo: string; estado: string; deudor: string; garantizado_usd: number; bloqueado_usd: number }>
+  prestamos_propios: Array<{ numero_prestamo: string; tipo: string; estado: string; saldo_capital_usd: number }>
+}
+
+export const obtenerFichaFiador = async (socioId: number) => {
+  const response = await apiClient.get(`/prestamos/fiador/${socioId}`)
+  return response.data as { success: boolean; data: FichaFiador }
 }

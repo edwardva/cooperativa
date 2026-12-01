@@ -19,13 +19,15 @@ import { exigirReversoDelDia } from '../utils/reversoDelDia';
 // `calcularMora` sólo se usa con los préstamos anteriores al cálculo nuevo
 import { calcularMora, distribuirAbono } from '../utils/amortizacion';
 import { ponerInteresAlDia, usaInteresDiario } from '../services/interesPrestamoService';
-import { ahorroLibre, bloquearAhorro } from '../services/garantiaPrestamoService';
+import { ahorroLibre, bloquearAhorro, desbloquearAhorro } from '../services/garantiaPrestamoService';
 import { condicionesDelMonto, DIAS_POR_CUOTA, planDeCuotas, situacionDeAtraso } from '../utils/planPrestamo';
 import { fechaDia, hoyDia } from '../utils/fechaDia';
 import { resolverTasa } from '../services/tasaCambioService';
 import { diferencialDePrestamo } from '../services/diferencialCambiarioService';
 import { carteraPrestamos } from '../services/carteraService';
 import { registrarAuditoria } from '../services/auditoriaService';
+import { nombreEnMayusculas } from '../utils/reportes';
+import { etiquetaFeria } from '../services/trabajadoresService';
 import { bloquearSocio, bloquearSocios } from '../utils/bloqueos';
 import {
   ajustarGarantias,
@@ -274,9 +276,17 @@ async function entregarPrestamo(
   }
 ): Promise<void> {
   const { fechaEntrega, tasaCambio, tasaMensual, inicial } = opciones;
-  const prestamo = await tx.prestamo.findUniqueOrThrow({ where: { id: prestamoId }, include: { fiadores: true } });
+  const prestamo = await tx.prestamo.findUniqueOrThrow({
+    where: { id: prestamoId },
+    include: { fiadores: true, tipo_prestamo: { select: { moneda: true, nombre: true } } },
+  });
   const monto = Number(prestamo.monto_original_usd);
   const condiciones = condicionesDelMonto(monto);
+
+  // Un préstamo en divisas no lleva inicial en bolívares (01/12)
+  if (prestamo.tipo_prestamo.moneda === 'USD' && inicial.efectivo_bs > 0) {
+    throw new BadRequestError(`${prestamo.tipo_prestamo.nombre} es en divisas: la inicial no se paga en bolívares`);
+  }
 
   // La inicial se paga al llevarse el producto: con ahorro en divisas, en
   // bolívares, o mezclando las dos
@@ -484,6 +494,10 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
       );
     }
 
+    if (tipo.moneda === 'USD' && datos.inicial_efectivo_bs > 0) {
+      throw new BadRequestError(`${tipo.nombre} es en divisas: la inicial no se paga en bolívares`);
+    }
+
     // --- Condiciones de la tabla que pasó la cooperativa ---
     let condiciones;
     try {
@@ -583,17 +597,22 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
         },
       });
 
-      // El orden de la lista es el orden en que se van liberando
+      // El orden de la lista es el orden en que se van liberando. Lo que cada
+      // fiador decide respaldar se bloquea en su cuenta en el momento en que
+      // queda registrado, no al aprobar (aclaración de la cooperativa, 01/12).
+      // Si la reunión no aprueba la solicitud, se libera al rechazarla.
       for (const [indice, fiador] of datos.fiadores.entries()) {
+        const monto = redondear(fiador.monto_garantizado_usd);
+        await bloquearAhorro(tx, fiador.socio_id, monto, tasaCambio, 'fiador');
         await tx.fiador.create({
           data: {
             prestamo_id: creado.id,
             socio_id: fiador.socio_id,
             orden: indice + 1,
-            monto_garantizado_usd: fiador.monto_garantizado_usd,
-            monto_garantizado_bs: redondear(fiador.monto_garantizado_usd * tasaCambio),
-            monto_bloqueado_usd: 0,
-            monto_bloqueado_bs: 0,
+            monto_garantizado_usd: monto,
+            monto_garantizado_bs: redondear(monto * tasaCambio),
+            monto_bloqueado_usd: monto,
+            monto_bloqueado_bs: redondear(monto * tasaCambio),
           },
         });
       }
@@ -726,6 +745,75 @@ export const aprobarPrestamo = async (req: Request, res: Response): Promise<void
     });
   } catch (error) {
     responderError(res, error, 'Error al aprobar el préstamo');
+  }
+};
+
+const rechazarPrestamoSchema = z.object({
+  motivo: z.string().trim().min(3, 'Indique el motivo').max(500),
+});
+
+/**
+ * POST /api/prestamos/:id/rechazar
+ *
+ * La reunión no aprueba la solicitud. Como los fiadores quedan bloqueados al
+ * registrarse (01/12), rechazarla les libera lo que respaldaban. El préstamo
+ * no se borra: queda cancelado con el motivo.
+ */
+export const rechazarPrestamo = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(String(req.params.id), 10);
+    if (isNaN(id)) throw new BadRequestError('ID inválido');
+    const validacion = rechazarPrestamoSchema.safeParse(req.body);
+    if (!validacion.success) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: validacion.error.errors[0]?.message ?? 'Datos inválidos' },
+      });
+      return;
+    }
+
+    const tasaCambio = await obtenerTasaActual();
+    await prisma.$transaction(async (tx) => {
+      const prestamo = await tx.prestamo.findUnique({ where: { id }, include: { fiadores: true } });
+      if (!prestamo) throw new NotFoundError('Préstamo no encontrado');
+      await bloquearSocios(tx, [prestamo.socio_id, ...prestamo.fiadores.map((f) => f.socio_id)]);
+      const vigente = await tx.prestamo.findUniqueOrThrow({ where: { id }, select: { estado: true } });
+      if (vigente.estado !== 'solicitado') {
+        throw new ConflictError(`El préstamo está ${vigente.estado}: sólo se rechaza el que está en solicitud`);
+      }
+
+      const liberados: Array<{ socio_id: number; usd: number }> = [];
+      for (const fiador of prestamo.fiadores) {
+        const bloqueado = Number(fiador.monto_bloqueado_usd);
+        const usd = bloqueado > 0 ? await desbloquearAhorro(tx, fiador.socio_id, bloqueado, tasaCambio) : 0;
+        await tx.fiador.update({
+          where: { id: fiador.id },
+          data: { estado: 'liberado', monto_bloqueado_usd: 0, monto_bloqueado_bs: 0, fecha_liberacion: hoyDia() },
+        });
+        liberados.push({ socio_id: fiador.socio_id, usd });
+      }
+
+      await tx.prestamo.update({
+        where: { id },
+        data: {
+          estado: 'cancelado',
+          observaciones_aprobacion: `Solicitud rechazada: ${validacion.data.motivo}`,
+        },
+      });
+
+      await registrarAuditoria(tx, {
+        req,
+        accion: 'RECHAZAR_PRESTAMO',
+        modulo: 'prestamos',
+        registro_id: id,
+        antes: { estado: 'solicitado' },
+        despues: { estado: 'cancelado', motivo: validacion.data.motivo, fiadores_liberados: liberados },
+      });
+    });
+
+    res.json({ success: true, data: await prestamoConResumen(id), message: 'Solicitud rechazada; se liberó el ahorro de los fiadores' });
+  } catch (error) {
+    responderError(res, error, 'Error al rechazar la solicitud');
   }
 };
 
@@ -1106,5 +1194,128 @@ export const prestamosPorSocio = async (req: Request, res: Response): Promise<vo
     res.json({ success: true, data: actualizados });
   } catch (error) {
     responderError(res, error, 'Error al obtener los préstamos del socio');
+  }
+};
+
+/**
+ * GET /api/prestamos/fiador/:socioId
+ *
+ * Lo que se ve del fiador al agregarlo (01/12): datos personales, cada cuenta
+ * con su saldo, lo bloqueado y lo disponible, a quién más respalda ya y sus
+ * propios préstamos abiertos. Es para ver en el momento si tiene dinero libre
+ * o si lo tiene bloqueado. Sólo lectura.
+ */
+export const fichaFiador = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const socioId = parseInt(String(req.params.socioId), 10);
+    if (isNaN(socioId)) throw new BadRequestError('ID inválido');
+
+    const socio = await prisma.socio.findUnique({
+      where: { id: socioId },
+      select: {
+        id: true,
+        codigo_socio: true,
+        cedula: true,
+        nombre: true,
+        apellido: true,
+        fecha_nacimiento: true,
+        telefono: true,
+        email: true,
+        direccion: true,
+        estado: true,
+        es_trabajador_triunfo: true,
+        ubicacion: { select: { codigo: true, nombre: true, direccion: true } },
+        cuentas_ahorro: {
+          where: { estado: true },
+          orderBy: { numero_cuenta: 'asc' },
+          select: {
+            id: true,
+            numero_cuenta: true,
+            saldo_usd: true,
+            saldo_bs: true,
+            monto_bloqueado_usd: true,
+            monto_bloqueado_bs: true,
+            tipo_cuenta: { select: { nombre: true, moneda: true } },
+          },
+        },
+      },
+    });
+    if (!socio) throw new NotFoundError('Socio no encontrado');
+
+    const abiertos = ['solicitado', 'aprobado', 'activo', 'moroso'] as const;
+    const [fianzas, propios] = await Promise.all([
+      prisma.fiador.findMany({
+        where: { socio_id: socioId, estado: 'activo', prestamo: { estado: { in: [...abiertos] } } },
+        select: {
+          monto_garantizado_usd: true,
+          monto_bloqueado_usd: true,
+          prestamo: {
+            select: {
+              numero_prestamo: true,
+              estado: true,
+              socio: { select: { codigo_socio: true, nombre: true, apellido: true } },
+            },
+          },
+        },
+      }),
+      prisma.prestamo.findMany({
+        where: { socio_id: socioId, estado: { in: [...abiertos] } },
+        select: {
+          numero_prestamo: true,
+          estado: true,
+          saldo_capital_usd: true,
+          tipo_prestamo: { select: { nombre: true } },
+        },
+      }),
+    ]);
+
+    const cuentas = socio.cuentas_ahorro.map((c) => {
+      const saldo = Number(c.saldo_usd);
+      const bloqueado = Number(c.monto_bloqueado_usd);
+      return {
+        id: c.id,
+        numero_cuenta: c.numero_cuenta,
+        tipo: c.tipo_cuenta.nombre,
+        moneda: c.tipo_cuenta.moneda,
+        saldo_usd: redondear(saldo),
+        saldo_bs: Number(c.saldo_bs),
+        bloqueado_usd: redondear(bloqueado),
+        disponible_usd: redondear(Math.max(0, saldo - bloqueado)),
+      };
+    });
+
+    const { cuentas_ahorro: _cuentas, ...datos } = socio;
+    res.json({
+      success: true,
+      data: {
+        socio: {
+          ...datos,
+          nombre_completo: nombreEnMayusculas(`${socio.apellido}, ${socio.nombre}`),
+          sector: socio.ubicacion ? etiquetaFeria(socio.ubicacion) : null,
+        },
+        cuentas,
+        totales: {
+          saldo_usd: redondear(cuentas.reduce((a, c) => a + c.saldo_usd, 0)),
+          bloqueado_usd: redondear(cuentas.reduce((a, c) => a + c.bloqueado_usd, 0)),
+          // Lo mismo que se valida al registrarlo como fiador
+          disponible_usd: await ahorroLibre(prisma, socioId),
+        },
+        respalda_a: fianzas.map((f) => ({
+          numero_prestamo: f.prestamo.numero_prestamo,
+          estado: f.prestamo.estado,
+          deudor: `${f.prestamo.socio.codigo_socio} · ${nombreEnMayusculas(`${f.prestamo.socio.apellido}, ${f.prestamo.socio.nombre}`)}`,
+          garantizado_usd: Number(f.monto_garantizado_usd),
+          bloqueado_usd: Number(f.monto_bloqueado_usd),
+        })),
+        prestamos_propios: propios.map((p) => ({
+          numero_prestamo: p.numero_prestamo,
+          tipo: p.tipo_prestamo.nombre,
+          estado: p.estado,
+          saldo_capital_usd: Number(p.saldo_capital_usd),
+        })),
+      },
+    });
+  } catch (error) {
+    responderError(res, error, 'Error al consultar el fiador');
   }
 };
