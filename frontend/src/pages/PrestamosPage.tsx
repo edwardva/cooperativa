@@ -194,13 +194,46 @@ export default function PrestamosPage() {
     return () => window.clearTimeout(t)
   }, [tipoId, monto, fechaDesembolso])
 
-  const buscarSocio = async (cedula: string, para: 'titular' | 'fiador') => {
-    if (!cedula.trim()) return
+  /**
+   * Por expediente primero, que es como se trabaja en la oficina (01/12); si
+   * no hay ningún expediente así, por cédula. Los ceros a la izquierda del
+   * expediente no importan (00005 = 5).
+   */
+  const buscarSocio = async (termino: string, para: 'titular' | 'fiador') => {
+    const texto = termino.trim()
+    if (!texto) return
     try {
-      const r = await sociosService.buscarSocioPorCedula(cedula.trim())
-      const encontrado = r.success && r.data.length > 0 ? r.data.find((s) => s.estado === 'activo') : null
+      // Búsqueda exacta: el expediente tal cual, y con o sin los ceros de la
+      // izquierda (los viejos van con 5 dígitos: 00005)
+      const sinCeros = texto.replace(/^0+/, '')
+      const variantes = [...new Set([texto, sinCeros.padStart(5, '0'), sinCeros])].filter(Boolean)
+      let candidatos: Socio[] = []
+      for (const codigo of variantes) {
+        const r = await sociosService.buscarSocioPorExpediente(codigo).catch(() => null)
+        if (r?.success && r.data) {
+          candidatos = [r.data]
+          break
+        }
+      }
+      if (candidatos.length === 0) {
+        const soloDigitos = texto.replace(/\D/g, '')
+        const c = soloDigitos ? await sociosService.buscarSocioPorCedula(soloDigitos) : null
+        candidatos = c?.success ? c.data : []
+      }
+      const activos = candidatos.filter((s) => s.estado === 'activo')
+      if (activos.length > 1) {
+        setErrorForm(
+          `La cédula tiene ${activos.length} expedientes activos (${activos.map((s) => s.codigo_socio).join(', ')}): busque por expediente`
+        )
+        return
+      }
+      const encontrado = activos[0] ?? null
       if (!encontrado) {
-        setErrorForm('No se encontro un socio activo con esa cedula')
+        setErrorForm(
+          candidatos.length
+            ? `El socio ${candidatos[0]!.codigo_socio} no está activo (${candidatos[0]!.estado})`
+            : 'No se encontró un socio con ese expediente ni esa cédula'
+        )
         return
       }
       setErrorForm('')
@@ -636,7 +669,7 @@ export default function PrestamosPage() {
                       value={cedulaSocio}
                       onChange={(e) => setCedulaSocio(e.target.value)}
                       data-enter-propio onKeyDown={(e) => e.key === 'Enter' && void buscarSocio(cedulaSocio, 'titular')}
-                      placeholder="Cedula del socio"
+                      placeholder="Expediente o cédula del socio"
                       className={controlClass}
                     />
                     <Button onClick={() => void buscarSocio(cedulaSocio, 'titular')}>
@@ -777,7 +810,7 @@ export default function PrestamosPage() {
                     value={cedulaFiador}
                     onChange={(e) => setCedulaFiador(e.target.value)}
                     data-enter-propio onKeyDown={(e) => e.key === 'Enter' && void buscarSocio(cedulaFiador, 'fiador')}
-                    placeholder="Cedula del fiador"
+                    placeholder="Expediente o cédula del fiador"
                     className={controlClass}
                   />
                   <Button variant="outline" onClick={() => void buscarSocio(cedulaFiador, 'fiador')}>
