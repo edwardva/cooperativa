@@ -270,7 +270,7 @@ export default function PrestamosPage() {
           .filter((f) => parseFloat(f.monto) > 0)
           .map((f) => ({ socio_id: f.socio.id, monto_garantizado_usd: parseFloat(f.monto) })),
         inicial_ahorro_usd: parseFloat(inicialAhorro) || 0,
-        inicial_efectivo_bs: parseFloat(inicialBs) || 0,
+        inicial_efectivo_bs: tipoElegido?.moneda === 'USD' ? 0 : parseFloat(inicialBs) || 0,
       })
       if (!r.success) throw new Error('No fue posible otorgar el prestamo')
       setModalNuevo(false)
@@ -296,7 +296,7 @@ export default function PrestamosPage() {
       const r = await prestamosService.aprobarPrestamo(detalle.id, {
         fecha_entrega: fechaEntrega,
         inicial_ahorro_usd: parseFloat(aprobInicialAhorro) || 0,
-        inicial_efectivo_bs: parseFloat(aprobInicialBs) || 0,
+        inicial_efectivo_bs: detalle.tipo_prestamo.moneda === 'USD' ? 0 : parseFloat(aprobInicialBs) || 0,
       })
       if (!r.success) throw new Error('No fue posible aprobar el prestamo')
       setDetalle(r.data)
@@ -305,6 +305,24 @@ export default function PrestamosPage() {
       await cargar()
     } catch (err) {
       window.alert(getErrorMessage(err) || 'Error al aprobar el prestamo')
+    } finally {
+      setAprobando(false)
+    }
+  }
+
+  /** La reunión no aprueba: se cancela y se libera lo bloqueado a los fiadores */
+  const rechazar = async () => {
+    if (!detalle) return
+    const motivo = window.prompt(`Motivo por el que no se aprueba el préstamo ${detalle.numero_prestamo}:`)
+    if (!motivo || motivo.trim().length < 3) return
+    setAprobando(true)
+    try {
+      const r = await prestamosService.rechazarPrestamo(detalle.id, motivo.trim())
+      if (!r.success) throw new Error('No fue posible rechazar la solicitud')
+      setDetalle(r.data)
+      await cargar()
+    } catch (err) {
+      window.alert(getErrorMessage(err) || 'Error al rechazar la solicitud')
     } finally {
       setAprobando(false)
     }
@@ -748,18 +766,23 @@ export default function PrestamosPage() {
                   <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
                     Inicial a pagar: ${money(simulacion.inicial_usd)}
                   </p>
+                  {/* Un préstamo en divisas no lleva la opción en bolívares (01/12) */}
                   <p className="mt-1 text-xs text-neutral-600">
-                    Se cubre con el ahorro en divisas, que queda bloqueado, en bolivares, o mezclando las dos.
+                    {tipoElegido?.moneda === 'USD'
+                      ? 'Es un préstamo en divisas: la inicial se cubre con el ahorro en divisas, que queda bloqueado.'
+                      : 'Se cubre con el ahorro en divisas, que queda bloqueado, en bolivares, o mezclando las dos.'}
                   </p>
                   <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <label className={labelClass}>
                       <span className="mb-1.5 block">Con su ahorro (USD)</span>
                       <input type="number" min={0} step="0.01" value={inicialAhorro} onChange={(e) => setInicialAhorro(e.target.value)} className={controlClass} />
                     </label>
-                    <label className={labelClass}>
-                      <span className="mb-1.5 block">En bolivares (Bs)</span>
-                      <input type="number" min={0} step="0.01" value={inicialBs} onChange={(e) => setInicialBs(e.target.value)} className={controlClass} />
-                    </label>
+                    {tipoElegido?.moneda !== 'USD' && (
+                      <label className={labelClass}>
+                        <span className="mb-1.5 block">En bolivares (Bs)</span>
+                        <input type="number" min={0} step="0.01" value={inicialBs} onChange={(e) => setInicialBs(e.target.value)} className={controlClass} />
+                      </label>
+                    )}
                   </div>
                 </div>
               )}
@@ -845,7 +868,8 @@ export default function PrestamosPage() {
                                 prev.map((x, j) => (j === i ? { ...x, monto: e.target.value } : x))
                               )
                             }
-                            placeholder="Garantia USD"
+                            placeholder="Respalda USD"
+                            title="Con cuánto lo respalda este fiador: no tiene que ser todo lo que tiene"
                             className="w-32 rounded-lg border border-neutral-200 px-3 py-2 text-sm outline-none focus:border-primary-500"
                           />
                           <button
@@ -858,7 +882,9 @@ export default function PrestamosPage() {
                       </div>
                     ))}
                     <p className="text-xs text-neutral-500">
-                      Se bloquea ese monto del ahorro de cada fiador hasta que el prestamo se salde.
+                      Cada fiador decide con cuánto respalda (no tiene que ser todo su ahorro). Ese monto se bloquea en
+                      su cuenta al registrar el préstamo y se libera a medida que se paga, o si la solicitud no se
+                      aprueba. Si uno no alcanza, agregue otro.
                     </p>
                   </div>
                 )}
@@ -981,7 +1007,8 @@ export default function PrestamosPage() {
                     <p className="text-sm font-semibold text-amber-900">Espera la reunion de los martes</p>
                     <p className="mt-1 text-xs text-amber-800">
                       Al aprobarlo se entrega: se cobra la inicial de ${money(detalle.inicial_usd ?? 0)}, se bloquea el
-                      ahorro del socio y el de sus fiadores, y queda el plan de {detalle.cantidad_cuotas ?? 0} cuotas.
+                      ahorro del socio y queda el plan de {detalle.cantidad_cuotas ?? 0} cuotas. Lo que respalda cada
+                      fiador ya está bloqueado en su cuenta; si no se aprueba, al rechazarla se les libera.
                     </p>
                     <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <label className={labelClass}>
@@ -992,15 +1019,22 @@ export default function PrestamosPage() {
                         <span className="mb-1.5 block">Inicial con ahorro (USD)</span>
                         <input type="number" min={0} step="0.01" value={aprobInicialAhorro} onChange={(e) => setAprobInicialAhorro(e.target.value)} className={controlClass} />
                       </label>
-                      <label className={labelClass}>
-                        <span className="mb-1.5 block">Inicial en bolivares (Bs)</span>
-                        <input type="number" min={0} step="0.01" value={aprobInicialBs} onChange={(e) => setAprobInicialBs(e.target.value)} className={controlClass} />
-                      </label>
+                      {detalle.tipo_prestamo.moneda !== 'USD' && (
+                        <label className={labelClass}>
+                          <span className="mb-1.5 block">Inicial en bolivares (Bs)</span>
+                          <input type="number" min={0} step="0.01" value={aprobInicialBs} onChange={(e) => setAprobInicialBs(e.target.value)} className={controlClass} />
+                        </label>
+                      )}
                     </div>
                     {puedeAprobar && (
-                      <Button className="mt-3" onClick={() => void aprobar()} isLoading={aprobando}>
-                        Aprobar y entregar
-                      </Button>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <Button onClick={() => void aprobar()} isLoading={aprobando}>
+                          Aprobar y entregar
+                        </Button>
+                        <Button variant="outline" onClick={() => void rechazar()} disabled={aprobando}>
+                          Rechazar solicitud
+                        </Button>
+                      </div>
                     )}
                   </div>
                 )}

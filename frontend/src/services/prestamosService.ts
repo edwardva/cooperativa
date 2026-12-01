@@ -27,6 +27,8 @@ export interface TipoPrestamo {
   tasa_mora_mensual: string | number
   plazo_maximo_semanas: number
   requiere_fiadores: boolean
+  /** Moneda de la categoría: en divisas no se paga la inicial en bolívares */
+  moneda?: 'BS' | 'USD'
   estado: boolean
 }
 
@@ -47,7 +49,7 @@ export interface CuotaPlan {
 
 /** Condiciones del monto segun la tabla de la cooperativa */
 export interface Simulacion {
-  tipo_prestamo: { id: number; codigo: string; nombre: string }
+  tipo_prestamo: { id: number; codigo: string; nombre: string; moneda?: 'BS' | 'USD' }
   monto_usd: number
   cuotas: number
   dias_por_cuota: number
@@ -135,7 +137,7 @@ export interface Prestamo {
   fecha_desembolso: string
   fecha_vencimiento: string
   socio: SocioResumen
-  tipo_prestamo: { codigo: string; nombre: string }
+  tipo_prestamo: { codigo: string; nombre: string; moneda?: 'BS' | 'USD' }
   _count?: { abonos: number; fiadores: number }
 }
 
@@ -284,6 +286,12 @@ export const crearPrestamo = async (datos: {
 }
 
 /** La reunion de los martes aprueba y entrega el prestamo que no cubre su ahorro */
+/** La reunión no aprueba: queda cancelado y se libera el ahorro de los fiadores */
+export const rechazarPrestamo = async (id: number, motivo: string) => {
+  const response = await apiClient.post(`/prestamos/${id}/rechazar`, { motivo })
+  return response.data as { success: boolean; data: PrestamoDetalle; message?: string }
+}
+
 export const aprobarPrestamo = async (
   id: number,
   datos: {

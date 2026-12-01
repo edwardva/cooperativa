@@ -6,6 +6,7 @@
 import { Router } from 'express';
 import {
   aprobarPrestamo,
+  rechazarPrestamo,
   crearPrestamo,
   listarPrestamos,
   obtenerPrestamo,
@@ -68,6 +69,8 @@ router.get('/:id', authorize('prestamos', 'read'), obtenerPrestamo);
  * con su propio ahorro
  */
 router.post('/:id/aprobar', authorize('prestamos', 'approve'), aprobarPrestamo);
+// La reunión no aprueba: se cancela y se libera el ahorro de los fiadores
+router.post('/:id/rechazar', authorize('prestamos', 'approve'), rechazarPrestamo);
 
 router.post('/:id/abonos', authorize('prestamos', 'update'), registrarAbono);
 
