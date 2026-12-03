@@ -50,9 +50,29 @@ export interface ConfirmarTraspasoData {
 }
 
 export interface ResultadoTraspaso {
+  /** Para revertirlo (solo el mismo día) */
+  traspaso_id: number
   numero_anterior: string | null
   numero_acuerdo: string | null
   nuevo_titular: SocioTraspaso
   pasan: number
   excluidas: string[]
+}
+
+/** Traspaso de hoy que todavía se puede revertir (regla 02/12: solo el mismo día) */
+export interface TraspasoDeHoy {
+  id: number
+  numero_original: string | null
+  numero_final: string | null
+  motivo: string
+  fecha: string
+  titular_anterior: { id: number; expediente: string; nombre: string; apellido: string }
+  nuevo_titular: { id: number; expediente: string; nombre: string; apellido: string }
+}
+
+export interface ResultadoReversion {
+  numero_acuerdo: string | null
+  titular: { codigo_socio: string; nombre: string; apellido: string } | null
+  /** Fichas copiadas que no se borraron porque ya se usan en otro acuerdo */
+  fichas_conservadas: number
 }

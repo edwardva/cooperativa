@@ -101,32 +101,46 @@ export const PrintableFichaAcuerdo = ({
             page-break-inside: avoid;
           }
 
-          .ficha-print-table {
-            width: 100%;
-            border-collapse: collapse;
-          }
-
-          .ficha-print-table th,
-          .ficha-print-table td {
-            border: 1px solid #d1d5db;
-            padding: 6px 8px;
-            font-size: 10.5px;
-            vertical-align: top;
-          }
-
-          .ficha-print-table th {
-            background: #f3f4f6;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.03em;
-            text-align: left;
-          }
-
           .ficha-print-firma {
             border-top: 1px solid #111827;
             padding-top: 6px;
             margin-top: 48px;
           }
+        }
+
+        /* La tabla lleva el mismo estilo en la vista previa y en la hoja impresa
+           (02/12): antes solo tenía estilo al imprimir y en pantalla las columnas
+           salían pegadas. Espacio moderado entre columnas; los datos cortos no
+           se parten para que cada beneficiario quede en un solo renglón. */
+        .ficha-print-table {
+          width: 100%;
+          border-collapse: collapse;
+        }
+
+        .ficha-print-table th,
+        .ficha-print-table td {
+          border: 1px solid #d1d5db;
+          padding: 6px 12px;
+          font-size: 10.5px;
+          line-height: 1.35;
+          vertical-align: middle;
+        }
+
+        .ficha-print-table th {
+          background: #f3f4f6;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.03em;
+          text-align: left;
+          white-space: nowrap;
+        }
+
+        .ficha-print-table .ficha-col-centro {
+          text-align: center;
+        }
+
+        .ficha-print-table .ficha-col-corta {
+          white-space: nowrap;
         }
       `}</style>
 
@@ -200,29 +214,32 @@ export const PrintableFichaAcuerdo = ({
           </div>
           <table className="ficha-print-table">
             <thead>
+              {/* Orden pedido el 02/12; de Parentesco a Estado, centrados */}
               <tr>
-                <th>N°</th>
-                <th>Apellidos y Nombres</th>
+                <th className="ficha-col-corta">N°</th>
                 <th>Cédula</th>
-                <th>Parentesco</th>
-                <th>F. Ingreso</th>
-                <th>F. Nacimiento</th>
-                <th>Edad</th>
-                <th>Estado</th>
+                <th>Nombres y Apellidos</th>
+                <th className="ficha-col-centro">Parentesco</th>
+                <th className="ficha-col-centro">F. Nacimiento</th>
+                <th className="ficha-col-centro">F. Ingreso</th>
+                <th className="ficha-col-centro">Edad</th>
+                <th className="ficha-col-centro">Estado</th>
               </tr>
             </thead>
             <tbody>
               {beneficiarios.length > 0 ? (
                 beneficiarios.map((b) => (
                   <tr key={b.numero}>
-                    <td>{String(b.numero).padStart(3, '0')}</td>
+                    <td className="ficha-col-corta">{String(b.numero).padStart(3, '0')}</td>
+                    <td className="ficha-col-corta">{b.cedula}</td>
                     <td>{nombreEnMayusculas(b.nombre)}</td>
-                    <td>{b.cedula}</td>
-                    <td>{b.parentesco}</td>
-                    <td>{formatearFecha(b.fecha_ingreso)}</td>
-                    <td>{formatearFecha(b.fecha_nacimiento)}</td>
-                    <td>{b.edad ?? 'N/D'}</td>
-                    <td>{b.estado && b.estado !== 'activo' ? b.estado.toUpperCase() : 'Activo'}</td>
+                    <td className="ficha-col-centro ficha-col-corta">{b.parentesco}</td>
+                    <td className="ficha-col-centro ficha-col-corta">{formatearFecha(b.fecha_nacimiento)}</td>
+                    <td className="ficha-col-centro ficha-col-corta">{formatearFecha(b.fecha_ingreso)}</td>
+                    <td className="ficha-col-centro ficha-col-corta">{b.edad ?? 'N/D'}</td>
+                    <td className="ficha-col-centro ficha-col-corta">
+                      {b.estado && b.estado !== 'activo' ? b.estado.toUpperCase() : 'Activo'}
+                    </td>
                   </tr>
                 ))
               ) : (

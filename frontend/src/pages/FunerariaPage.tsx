@@ -228,37 +228,36 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   }
 
   // ============================================
-  // MODAL: SOCIALES (código de programas sociales del socio)
+  // MODAL: SOCIALES (código de programas sociales del ACUERDO)
   // ============================================
+  // El código es de cada acuerdo de funeraria y solo se agrega o corrige aquí
+  // (02/12). Antes se guardaba en el socio y el detalle no lo mostraba.
   const [socialesAbierto, setSocialesAbierto] = useState(false)
   const [socialesCargando, setSocialesCargando] = useState(false)
-  const [socialesSocio, setSocialesSocio] = useState<Socio | null>(null)
+  const [socialesAcuerdo, setSocialesAcuerdo] = useState<AcuerdoDetalle | null>(null)
   const [socialesCodigo, setSocialesCodigo] = useState('')
   const [socialesEnviando, setSocialesEnviando] = useState(false)
   const [socialesError, setSocialesError] = useState<string | null>(null)
 
   const cerrarSociales = () => {
     setSocialesAbierto(false)
-    setSocialesSocio(null)
+    setSocialesAcuerdo(null)
     setSocialesCodigo('')
     setSocialesError(null)
   }
 
-  const abrirSociales = async (acuerdo: AcuerdoFuneraria) => {
+  const abrirSociales = async (acuerdo: Pick<AcuerdoFuneraria, 'id'>) => {
     cerrarMenuAcciones()
-    const socioId = acuerdo.socio?.id
-    if (!socioId) return
-
     setSocialesAbierto(true)
     setSocialesCargando(true)
     setSocialesError(null)
-    setSocialesSocio(null)
+    setSocialesAcuerdo(null)
     setSocialesCodigo('')
 
     try {
-      const respuesta = await sociosService.obtenerSocioPorId(socioId)
-      if (!respuesta.success) throw new Error('No fue posible cargar el socio')
-      setSocialesSocio(respuesta.data)
+      const respuesta = await funerariaService.obtenerAcuerdo(acuerdo.id)
+      if (!respuesta.success) throw new Error('No fue posible cargar el acuerdo')
+      setSocialesAcuerdo(respuesta.data)
       setSocialesCodigo(respuesta.data.codigo_social || '')
     } catch (err) {
       setSocialesError(getErrorMessage(err))
@@ -268,21 +267,17 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   }
 
   const guardarCodigoSocial = async () => {
-    if (!socialesSocio || socialesCodigo.trim() === '') return
+    if (!socialesAcuerdo) return
 
     setSocialesEnviando(true)
     setSocialesError(null)
 
     try {
-      const respuesta = await sociosService.actualizarCodigoSocial(socialesSocio.id, socialesCodigo.trim())
-      if (!respuesta.success) throw new Error('No fue posible guardar el código social')
-      setSocialesSocio(respuesta.data)
-      setSocialesCodigo(respuesta.data.codigo_social || '')
-      // Si el detalle de un acuerdo de este socio está cargado, se refleja al instante
+      const respuesta = await funerariaService.actualizarCodigoSocialAcuerdo(socialesAcuerdo.id, socialesCodigo.trim())
+      if (!respuesta.success) throw new Error('No fue posible guardar el código sociales')
+      // Si el detalle de este acuerdo está abierto, se refleja al instante
       const guardado = respuesta.data
-      setAcuerdoDetalle((prev) =>
-        prev?.socio && prev.socio.id === guardado.id ? { ...prev, socio: { ...prev.socio, codigo_social: guardado.codigo_social } } : prev
-      )
+      setAcuerdoDetalle((prev) => (prev && prev.id === guardado.id ? { ...prev, codigo_social: guardado.codigo_social } : prev))
       cerrarSociales()
     } catch (err) {
       setSocialesError(getErrorMessage(err))
@@ -295,13 +290,18 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   // MODAL: EDITAR ACUERDO
   // ============================================
   const [editModalAbierto, setEditModalAbierto] = useState(false)
-  const [acuerdoEditando, setAcuerdoEditando] = useState<AcuerdoFuneraria | null>(null)
+  // Se abre desde el menú de la fila o desde "Modificar" en el detalle (mismo
+  // esquema que Salud): basta con estos datos del acuerdo y su titular
+  type AcuerdoAEditar = Pick<AcuerdoFuneraria, 'id' | 'numero_acuerdo' | 'fecha_inicio'> & {
+    socio?: { nombre_completo: string; codigo_socio: string; cedula: string } | null
+  }
+  const [acuerdoEditando, setAcuerdoEditando] = useState<AcuerdoAEditar | null>(null)
   const [editNumeroAcuerdo, setEditNumeroAcuerdo] = useState('')
   const [editFechaInicio, setEditFechaInicio] = useState(hoyISO())
   const [editEnviando, setEditEnviando] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
 
-  const abrirModalEditar = (acuerdo: AcuerdoFuneraria) => {
+  const abrirModalEditar = (acuerdo: AcuerdoAEditar) => {
     cerrarMenuAcciones()
     setAcuerdoEditando(acuerdo)
     setEditNumeroAcuerdo(acuerdo.numero_acuerdo || '')
@@ -1460,29 +1460,12 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
     // ancho util en un telefono.
     <div className="space-y-6">
       {/* HEADER */}
-      <div className="flex flex-wrap justify-between items-center gap-3">
-        <div>
-          <h1 className="text-3xl font-bold text-neutral-900">Funeraria</h1>
-          <p className="mt-1 text-sm text-neutral-500">
-            Acuerdos de servicio funerario por socio y sus beneficiarios cubiertos
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-3">
-          <Button variant="outline" onClick={abrirElegirListado} isLoading={listadoCargando}>
-            <Printer className="w-4 h-4" />
-            Imprimir listado
-          </Button>
-          <Button variant="outline" onClick={() => void abrirReporteSuspendidos()}>
-            <FileSpreadsheet className="w-4 h-4" />
-            Reporte Suspendidos
-          </Button>
-          {puedeEscribir && (
-            <Button onClick={() => setWizardAbierto(true)}>
-              <PlusCircle className="w-4 h-4" />
-              Nuevo Acuerdo
-            </Button>
-          )}
-        </div>
+      {/* Los botones de las funciones van a la derecha de la búsqueda (02/12) */}
+      <div>
+        <h1 className="text-3xl font-bold text-neutral-900">Funeraria</h1>
+        <p className="mt-1 text-sm text-neutral-500">
+          Acuerdos de servicio funerario por socio y sus beneficiarios cubiertos
+        </p>
       </div>
 
       {/* Solo se monta un documento imprimible a la vez (igual que en Salud): el
@@ -1563,16 +1546,58 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
         </Card>
       </div>
 
-      {/* TABS + BÚSQUEDA */}
+      {/* BÚSQUEDA + FUNCIONES, y debajo las pestañas */}
       <Card className="p-4">
-        <div className="flex flex-col md:flex-row gap-4">
-          {/*
-              Cuatro pestanas no entran en el ancho de un telefono: median
-              492px. Se deslizan en horizontal, que es el gesto esperado en
-              una tira de filtros, en vez de partirse en dos lineas.
-            */}
-            <div className="-mx-1 overflow-x-auto px-1 md:mx-0 md:px-0">
-              <div className="flex w-max gap-1 rounded-lg bg-neutral-100 p-1 md:w-auto">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+          {/* Primero la búsqueda (02/12) */}
+          <div className="min-w-[220px] flex-1">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 w-4 h-4" />
+              <Input
+                type="text"
+                placeholder="Buscar por beneficiario, cédula o número de acuerdo..."
+                value={busqueda}
+                onChange={(e) => {
+                  setBusqueda(e.target.value)
+                  setPaginaActual(1)
+                }}
+                className="pl-10"
+              />
+            </div>
+          </div>
+
+          {/* A la derecha, los botones de las funciones */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={abrirElegirListado} isLoading={listadoCargando}>
+              <Printer className="w-4 h-4" />
+              Imprimir listado
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => void abrirReporteSuspendidos()}>
+              <FileSpreadsheet className="w-4 h-4" />
+              Reporte Suspendidos
+            </Button>
+            {puedeEscribir && (
+              <Button variant="outline" size="sm" onClick={() => abrirTraspaso()}>
+                <ArrowRightLeft className="w-4 h-4" />
+                Traspaso
+              </Button>
+            )}
+            {puedeEscribir && (
+              <Button size="sm" onClick={() => setWizardAbierto(true)}>
+                <PlusCircle className="w-4 h-4" />
+                Nuevo Acuerdo
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/*
+            Cuatro pestanas no entran en el ancho de un telefono: median
+            492px. Se deslizan en horizontal, que es el gesto esperado en
+            una tira de filtros, en vez de partirse en dos lineas.
+          */}
+        <div className="-mx-1 mt-3 overflow-x-auto px-1 md:mx-0 md:px-0">
+          <div className="flex w-max gap-1 rounded-lg bg-neutral-100 p-1">
             {tabs.map((t) => (
               <button
                 key={t.id}
@@ -1588,32 +1613,8 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
                 {t.count !== undefined && (
                   <span className="rounded-full bg-neutral-200/70 px-1.5 text-xs">{t.count}</span>
                 )}
-                </button>
-              ))}
-              </div>
-            </div>
-
-          {puedeEscribir && (
-            <Button variant="outline" onClick={() => abrirTraspaso()}>
-              <ArrowRightLeft className="w-4 h-4" />
-              Traspaso
-            </Button>
-          )}
-
-          <div className="flex-1">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 w-4 h-4" />
-              <Input
-                type="text"
-                placeholder="Buscar por beneficiario, cédula o número de acuerdo..."
-                value={busqueda}
-                onChange={(e) => {
-                  setBusqueda(e.target.value)
-                  setPaginaActual(1)
-                }}
-                className="pl-10"
-              />
-            </div>
+              </button>
+            ))}
           </div>
         </div>
       </Card>
@@ -1766,8 +1767,10 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
                                     className="flex w-full items-center gap-3 px-4 py-2 text-sm text-neutral-700 transition hover:bg-neutral-50"
                                   >
                                     <Eye className="h-4 w-4 text-neutral-500" />
-                                    Ver detalle
+                                    Ver / Modificar
                                   </button>
+                                  {/* Igual que en Salud (02/12): "Ver / Modificar" abre el detalle,
+                                      donde está el botón Modificar junto al nombre del titular. */}
                                   <button
                                     onClick={() => void abrirSociales(acuerdo)}
                                     className="flex w-full items-center gap-3 px-4 py-2 text-sm text-neutral-700 transition hover:bg-neutral-50"
@@ -1775,15 +1778,6 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
                                     <Contact className="h-4 w-4 text-indigo-600" />
                                     Sociales
                                   </button>
-                                  {puedeEscribir && (
-                                    <button
-                                      onClick={() => abrirModalEditar(acuerdo)}
-                                      className="flex w-full items-center gap-3 px-4 py-2 text-sm text-neutral-700 transition hover:bg-neutral-50"
-                                    >
-                                      <Edit2 className="h-4 w-4 text-primary-600" />
-                                      Editar acuerdo
-                                    </button>
-                                  )}
                                   <button
                                     onClick={() => void imprimirFichaDesdeFila(acuerdo)}
                                     disabled={imprimiendoFilaId === acuerdo.id}
@@ -2093,136 +2087,6 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
       />
 
       {/* ============================================ */}
-      {/* MODAL: SOCIALES */}
-      {/* ============================================ */}
-      <Modal
-        open={socialesAbierto}
-        onClose={cerrarSociales}
-        title="Sociales"
-        description="Código de programas sociales del socio"
-        size="sm"
-      >
-        {socialesCargando ? (
-          <div className="flex justify-center items-center gap-2 py-10 text-neutral-500">
-            <Loader2 className="w-5 h-5 animate-spin" />
-            Cargando socio...
-          </div>
-        ) : socialesSocio ? (
-          <div className="space-y-4">
-            {socialesError && (
-              <div className="rounded-lg bg-rose-50 border border-rose-200 px-4 py-2 text-sm text-rose-700">
-                {socialesError}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Input label="Expediente" value={socialesSocio.codigo_socio} disabled />
-              <Input label="Cédula" value={socialesSocio.cedula} disabled />
-              <Input
-                label="Nombre completo"
-                value={`${socialesSocio.nombre} ${socialesSocio.apellido}`}
-                disabled
-                className="sm:col-span-2"
-              />
-              <Input label="Teléfono" value={socialesSocio.telefono || 'Sin dato'} disabled />
-              <Input label="Correo" value={socialesSocio.email || 'Sin dato'} disabled />
-              <Input
-                label="Dirección"
-                value={socialesSocio.direccion || 'Sin dato'}
-                disabled
-                className="sm:col-span-2"
-              />
-            </div>
-
-            <Input
-              label="Cod. Sociales"
-              value={socialesCodigo}
-              onChange={(e) => setSocialesCodigo(valorEnMayusculas(e))}
-              placeholder="Ingresa el código de programas sociales"
-              data-enter-propio onKeyDown={(e) => e.key === 'Enter' && void guardarCodigoSocial()}
-              autoFocus
-            />
-
-            <div className="flex gap-3">
-              <Button variant="outline" onClick={cerrarSociales} className="flex-1">
-                Cancelar
-              </Button>
-              <Button
-                onClick={() => void guardarCodigoSocial()}
-                isLoading={socialesEnviando}
-                disabled={socialesCodigo.trim() === ''}
-                className="flex-1"
-              >
-                Guardar
-              </Button>
-            </div>
-          </div>
-        ) : (
-          socialesError && (
-            <div className="rounded-lg bg-rose-50 border border-rose-200 px-4 py-2 text-sm text-rose-700">
-              {socialesError}
-            </div>
-          )
-        )}
-      </Modal>
-
-      {/* ============================================ */}
-      {/* MODAL: EDITAR ACUERDO */}
-      {/* ============================================ */}
-      <Modal
-        open={editModalAbierto}
-        onClose={() => setEditModalAbierto(false)}
-        title="Editar Acuerdo de Funeraria"
-        description={acuerdoEditando ? `Acuerdo ${acuerdoEditando.numero_acuerdo || 'sin número'}` : undefined}
-        size="md"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setEditModalAbierto(false)}>
-              Cancelar
-            </Button>
-            <Button
-              onClick={() => void confirmarEdicion()}
-              isLoading={editEnviando}
-              disabled={!editFormularioValido}
-            >
-              Guardar cambios
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-4">
-          {editError && (
-            <div className="rounded-lg bg-rose-50 border border-rose-200 px-4 py-2 text-sm text-rose-700">
-              {editError}
-            </div>
-          )}
-
-          {acuerdoEditando && (
-            <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
-              <p className="text-sm font-semibold text-neutral-900">{acuerdoEditando.socio?.nombre_completo}</p>
-              <p className="text-xs text-neutral-500">
-                {acuerdoEditando.socio?.codigo_socio} • {acuerdoEditando.socio?.cedula}
-              </p>
-            </div>
-          )}
-
-          <Input
-            label="N° de acuerdo"
-            value={editNumeroAcuerdo}
-            onChange={(e) => setEditNumeroAcuerdo(valorEnMayusculas(e))}
-            placeholder={acuerdoEditando?.socio?.codigo_socio ? `${acuerdoEditando.socio.codigo_socio}-0` : undefined}
-          />
-          <Input
-            label="Fecha de ingreso al beneficio *"
-            type="date"
-            value={editFechaInicio}
-            onChange={(e) => setEditFechaInicio(e.target.value)}
-            required
-          />
-        </div>
-      </Modal>
-
-      {/* ============================================ */}
       {/* MODAL: DETALLE DEL ACUERDO Y BENEFICIARIOS */}
       {/* ============================================ */}
       <Modal
@@ -2270,8 +2134,21 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
           </div>
         ) : acuerdoDetalle ? (
           <div className="space-y-5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-neutral-900">{acuerdoDetalle.socio?.nombre_completo}</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-lg font-semibold text-neutral-900">{acuerdoDetalle.socio?.nombre_completo}</h3>
+                {/* Modificar del titular, igual que en Salud: N° de acuerdo y fecha de inicio */}
+                {puedeEscribir && acuerdoDetalle.estado !== 'retirado' && (
+                  <button
+                    title="Modificar (N° de acuerdo y fecha de inicio)"
+                    onClick={() => abrirModalEditar(acuerdoDetalle)}
+                    className="inline-flex items-center gap-1 rounded-md border border-primary-200 px-2 py-0.5 text-xs font-medium text-primary-700 hover:bg-primary-50"
+                  >
+                    <Edit2 className="h-3.5 w-3.5" />
+                    Modificar
+                  </button>
+                )}
+              </div>
               {badgeEstado(acuerdoDetalle.estado)}
             </div>
 
@@ -2324,10 +2201,21 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
                     <dt className="text-xs uppercase tracking-wider text-neutral-500">Semanas sin pago</dt>
                     <dd className="mt-1 text-sm text-neutral-700">{acuerdoDetalle.semanas_sin_pago}</dd>
                   </div>
-                  {/* Se lee del socio cada vez que se abre el detalle: siempre muestra el último guardado */}
+                  {/* Es de este acuerdo: se agrega o corrige con "Sociales" */}
                   <div>
                     <dt className="text-xs uppercase tracking-wider text-neutral-500">Código sociales</dt>
-                    <dd className="mt-1 font-mono text-sm text-neutral-700">{acuerdoDetalle.socio?.codigo_social || 'Sin código'}</dd>
+                    <dd className="mt-1 flex items-center gap-2 font-mono text-sm text-neutral-700">
+                      {acuerdoDetalle.codigo_social || 'Sin código'}
+                      {puedeEscribir && (
+                        <button
+                          onClick={() => void abrirSociales(acuerdoDetalle)}
+                          className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50"
+                          title="Agregar o corregir el código sociales"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </dd>
                   </div>
                   {acuerdoDetalle.estado === 'retirado' && (
                     <>
@@ -2473,6 +2361,141 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
             </div>
           </div>
         ) : null}
+      </Modal>
+
+      {/* Sociales y Editar van después del detalle: se abren encima de él */}
+      {/* ============================================ */}
+      {/* MODAL: SOCIALES */}
+      {/* ============================================ */}
+      <Modal
+        open={socialesAbierto}
+        onClose={cerrarSociales}
+        title="Sociales"
+        description={
+          socialesAcuerdo
+            ? `Código de programas sociales del acuerdo ${socialesAcuerdo.numero_acuerdo || 'sin número'}`
+            : 'Código de programas sociales del acuerdo'
+        }
+        size="sm"
+      >
+        {socialesCargando ? (
+          <div className="flex justify-center items-center gap-2 py-10 text-neutral-500">
+            <Loader2 className="w-5 h-5 animate-spin" />
+            Cargando acuerdo...
+          </div>
+        ) : socialesAcuerdo ? (
+          <div className="space-y-4">
+            {socialesError && (
+              <div className="rounded-lg bg-rose-50 border border-rose-200 px-4 py-2 text-sm text-rose-700">
+                {socialesError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Input label="Expediente" value={socialesAcuerdo.socio?.codigo_socio || ''} disabled />
+              <Input label="N° de acuerdo" value={socialesAcuerdo.numero_acuerdo || 'Sin número'} disabled />
+              <Input
+                label="Nombre completo"
+                value={socialesAcuerdo.socio?.nombre_completo || ''}
+                disabled
+                className="sm:col-span-2"
+              />
+              <Input label="Cédula" value={socialesAcuerdo.socio?.cedula || ''} disabled />
+              <Input label="Teléfono" value={socialesAcuerdo.socio?.telefono || 'Sin dato'} disabled />
+              <Input
+                label="Dirección"
+                value={socialesAcuerdo.socio?.direccion || 'Sin dato'}
+                disabled
+                className="sm:col-span-2"
+              />
+            </div>
+
+            <Input
+              label="Cod. Sociales"
+              value={socialesCodigo}
+              onChange={(e) => setSocialesCodigo(valorEnMayusculas(e))}
+              placeholder="Ingresa el código de programas sociales"
+              helperText="Queda registrado solo en este acuerdo. Déjalo vacío para quitarlo."
+              data-enter-propio onKeyDown={(e) => e.key === 'Enter' && void guardarCodigoSocial()}
+              autoFocus
+            />
+
+            <div className="flex gap-3">
+              <Button variant="outline" onClick={cerrarSociales} className="flex-1">
+                Cancelar
+              </Button>
+              <Button
+                onClick={() => void guardarCodigoSocial()}
+                isLoading={socialesEnviando}
+                className="flex-1"
+              >
+                Guardar
+              </Button>
+            </div>
+          </div>
+        ) : (
+          socialesError && (
+            <div className="rounded-lg bg-rose-50 border border-rose-200 px-4 py-2 text-sm text-rose-700">
+              {socialesError}
+            </div>
+          )
+        )}
+      </Modal>
+
+      {/* ============================================ */}
+      {/* MODAL: EDITAR ACUERDO */}
+      {/* ============================================ */}
+      <Modal
+        open={editModalAbierto}
+        onClose={() => setEditModalAbierto(false)}
+        title="Editar Acuerdo de Funeraria"
+        description={acuerdoEditando ? `Acuerdo ${acuerdoEditando.numero_acuerdo || 'sin número'}` : undefined}
+        size="md"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setEditModalAbierto(false)}>
+              Cancelar
+            </Button>
+            <Button
+              onClick={() => void confirmarEdicion()}
+              isLoading={editEnviando}
+              disabled={!editFormularioValido}
+            >
+              Guardar cambios
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          {editError && (
+            <div className="rounded-lg bg-rose-50 border border-rose-200 px-4 py-2 text-sm text-rose-700">
+              {editError}
+            </div>
+          )}
+
+          {acuerdoEditando && (
+            <div className="rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+              <p className="text-sm font-semibold text-neutral-900">{acuerdoEditando.socio?.nombre_completo}</p>
+              <p className="text-xs text-neutral-500">
+                {acuerdoEditando.socio?.codigo_socio} • {acuerdoEditando.socio?.cedula}
+              </p>
+            </div>
+          )}
+
+          <Input
+            label="N° de acuerdo"
+            value={editNumeroAcuerdo}
+            onChange={(e) => setEditNumeroAcuerdo(valorEnMayusculas(e))}
+            placeholder={acuerdoEditando?.socio?.codigo_socio ? `${acuerdoEditando.socio.codigo_socio}-0` : undefined}
+          />
+          <Input
+            label="Fecha de ingreso al beneficio *"
+            type="date"
+            value={editFechaInicio}
+            onChange={(e) => setEditFechaInicio(e.target.value)}
+            required
+          />
+        </div>
       </Modal>
 
       {revertirNuevoAcuerdo && acuerdoDetalle?.socio && (

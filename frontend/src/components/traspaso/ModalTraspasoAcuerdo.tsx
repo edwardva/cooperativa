@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, ArrowRight, Repeat, Search } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Repeat, Search, Undo2 } from 'lucide-react'
 import { Modal } from '../ui/Modal'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
@@ -13,6 +13,7 @@ import {
   type AccionPersonaTraspaso,
   type MotivoTraspaso,
   type ResultadoTraspaso,
+  type TraspasoDeHoy,
   type VistaPreviaTraspaso,
 } from '../../services/traspasoAcuerdo'
 import { getErrorMessage } from '../../services/api'
@@ -34,8 +35,8 @@ export interface ModalTraspasoAcuerdoProps {
   /** Si se abre desde un acuerdo ya elegido (p. ej. desde "Nuevo acuerdo"), salta la búsqueda del titular actual */
   acuerdoInicial?: AcuerdoATraspasar | null
   titularInicial?: { codigo_socio: string; nombre: string; apellido: string } | null
-  /** Después de traspasar, para recargar la pantalla */
-  onCompletado: (resultado: ResultadoTraspaso) => void
+  /** Después de traspasar o de revertir un traspaso, para recargar la pantalla */
+  onCompletado: (resultado?: ResultadoTraspaso) => void
 }
 
 type Paso = 'origen' | 'destino' | 'revision' | 'resultado'
@@ -57,6 +58,11 @@ const ETIQUETA_ACCION: Record<AccionPersonaTraspaso, { texto: string; clase: str
  *      parentesco con el nuevo titular, motivo
  *   4. Resultado
  * Nada se guarda hasta confirmar en el paso 3, y entonces es todo o nada.
+ *
+ * Revertir (02/12): si el traspaso fue un error se puede deshacer, pero solo
+ * el MISMO día en que se hizo. En el paso 1 se listan los traspasos de hoy
+ * con "Revertir", y el resultado de un traspaso también lo ofrece. El backend
+ * vuelve a validar el día y que el acuerdo no haya cambiado después.
  */
 export const ModalTraspasoAcuerdo = ({
   open,
@@ -90,6 +96,21 @@ export const ModalTraspasoAcuerdo = ({
   const [enviando, setEnviando] = useState(false)
   const [resultado, setResultado] = useState<ResultadoTraspaso | null>(null)
 
+  // Traspasos de hoy que se pueden revertir
+  const [traspasosHoy, setTraspasosHoy] = useState<TraspasoDeHoy[]>([])
+  const [revirtiendoId, setRevirtiendoId] = useState<number | null>(null)
+  const [aviso, setAviso] = useState<string | null>(null)
+
+  const cargarTraspasosHoy = async () => {
+    try {
+      const respuesta =
+        modulo === 'funeraria' ? await funerariaService.traspasosDeHoy() : await saludService.traspasosDeHoy()
+      setTraspasosHoy(respuesta.data ?? [])
+    } catch {
+      setTraspasosHoy([])
+    }
+  }
+
   useEffect(() => {
     if (!open) return
     setError(null)
@@ -103,8 +124,50 @@ export const ModalTraspasoAcuerdo = ({
     setMotivo('')
     setDetalle('')
     setResultado(null)
+    setAviso(null)
+    setTraspasosHoy([])
     setPaso(acuerdoInicial ? 'destino' : 'origen')
+    if (!acuerdoInicial) void cargarTraspasosHoy()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, acuerdoInicial, titularInicial])
+
+  const revertir = async (traspasoId: number, descripcion: string) => {
+    if (
+      !window.confirm(
+        `¿Revertir el traspaso ${descripcion}?\n\nEl acuerdo vuelve a quedar como estaba antes: con su titular anterior, su número y sus beneficiarios. Solo se puede hacer hoy, el mismo día del traspaso.`
+      )
+    ) {
+      return
+    }
+    setRevirtiendoId(traspasoId)
+    setError(null)
+    setAviso(null)
+    try {
+      const respuesta =
+        modulo === 'funeraria'
+          ? await funerariaService.revertirTraspaso(traspasoId)
+          : await saludService.revertirTraspaso(traspasoId)
+      const r = respuesta.data
+      const titular = r.titular ? `${nombreEnMayusculas(`${r.titular.nombre} ${r.titular.apellido}`)} (${r.titular.codigo_socio})` : 'su titular anterior'
+      setAviso(
+        `Traspaso revertido: el acuerdo de ${nombreModulo} ${r.numero_acuerdo || 'sin número'} volvió a ${titular}.` +
+          (r.fichas_conservadas > 0
+            ? ` ${r.fichas_conservadas} ficha(s) copiada(s) al otro expediente se conservaron porque ya están en otro acuerdo.`
+            : '')
+      )
+      setResultado(null)
+      setAcuerdo(acuerdoInicial ?? null)
+      setPaso('origen')
+      await cargarTraspasosHoy()
+      onCompletado()
+    } catch (err) {
+      const mensaje = `No se revirtió el traspaso: no se cambió nada. Motivo: ${getErrorMessage(err)}`
+      setError(mensaje)
+      window.alert(mensaje)
+    } finally {
+      setRevirtiendoId(null)
+    }
+  }
 
   const numeroDe = (a: { numero_acuerdo: string | null }) => a.numero_acuerdo || 'sin número'
 
@@ -235,6 +298,7 @@ export const ModalTraspasoAcuerdo = ({
     <Modal open={open} onClose={onClose} title={titulo} description={descripcion} size="lg">
       <div className="space-y-4">
         {error && <Alert variant="error">{error}</Alert>}
+        {aviso && <Alert variant="success">{aviso}</Alert>}
 
         {paso === 'origen' && (
           <>
@@ -284,6 +348,55 @@ export const ModalTraspasoAcuerdo = ({
                     </div>
                   ))
                 )}
+              </div>
+            )}
+
+            {traspasosHoy.length > 0 && (
+              <div className="space-y-2 border-t border-neutral-200 pt-4">
+                <div>
+                  <p className="text-sm font-semibold text-neutral-800">Traspasos de hoy</p>
+                  <p className="text-xs text-neutral-500">
+                    Si alguno fue un error, reviértelo: el acuerdo vuelve a quedar como estaba. Solo se puede el mismo día
+                    del traspaso.
+                  </p>
+                </div>
+                {traspasosHoy.map((t) => {
+                  const descripcion = `del acuerdo ${t.numero_final || 'sin número'} (${t.titular_anterior.expediente} → ${t.nuevo_titular.expediente})`
+                  return (
+                    <div
+                      key={t.id}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-neutral-200 px-3 py-2"
+                    >
+                      <div className="text-sm">
+                        <p className="font-mono font-medium text-neutral-900">
+                          {t.numero_final || 'sin número'}
+                          {t.numero_original !== t.numero_final && (
+                            <span className="ml-1 font-sans text-xs font-normal text-neutral-500">
+                              (antes {t.numero_original || 'sin número'})
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-xs text-neutral-500">
+                          {nombreEnMayusculas(`${t.titular_anterior.apellido}, ${t.titular_anterior.nombre}`)} (
+                          {t.titular_anterior.expediente}) →{' '}
+                          {nombreEnMayusculas(`${t.nuevo_titular.apellido}, ${t.nuevo_titular.nombre}`)} (
+                          {t.nuevo_titular.expediente}) •{' '}
+                          {new Date(t.fecha).toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' })}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void revertir(t.id, descripcion)}
+                        isLoading={revirtiendoId === t.id}
+                        disabled={revirtiendoId !== null && revirtiendoId !== t.id}
+                      >
+                        <Undo2 className="w-4 h-4" />
+                        Revertir
+                      </Button>
+                    </div>
+                  )
+                })}
               </div>
             )}
           </>
@@ -477,9 +590,25 @@ export const ModalTraspasoAcuerdo = ({
                 </ul>
               </div>
             )}
-            <Button onClick={onClose} className="w-full">
-              Cerrar
-            </Button>
+            <div className="flex gap-3">
+              <Button
+                variant="outline"
+                onClick={() =>
+                  void revertir(resultado.traspaso_id, `del acuerdo ${resultado.numero_acuerdo || 'sin número'}`)
+                }
+                isLoading={revirtiendoId === resultado.traspaso_id}
+                className="flex-1"
+              >
+                <Undo2 className="w-4 h-4" />
+                Revertir este traspaso
+              </Button>
+              <Button onClick={onClose} className="flex-1" disabled={revirtiendoId !== null}>
+                Cerrar
+              </Button>
+            </div>
+            <p className="text-center text-xs text-neutral-500">
+              Si fue un error, se puede revertir hoy mismo desde aquí o desde el botón Traspaso.
+            </p>
           </>
         )}
       </div>

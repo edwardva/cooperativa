@@ -570,6 +570,15 @@ const handleSort = (field: string) => {
 
   const gruposBeneficiariosVisibles = grupoActual?.beneficiarios || []
 
+  // Máximo 8 beneficiarios por acuerdo, igual que en Funeraria (02/12): 9
+  // personas con el titular. Quien falleció o fue retirado libera su cupo. El
+  // backend aplica el mismo tope (utils/miembrosSalud.ts).
+  const MAX_BENEFICIARIOS_SALUD = 8
+  const beneficiariosActivosSalud = gruposBeneficiariosVisibles.filter(
+    (b) => b.estado_acuerdo !== 'retirado' && b.estado_persona === 'activo'
+  ).length
+  const limiteBeneficiariosSalud = beneficiariosActivosSalud >= MAX_BENEFICIARIOS_SALUD
+
   // ============================================
   // MODAL: BENEFICIARIO (agregar / editar, dentro del grupo)
   // ============================================
@@ -1236,7 +1245,7 @@ const handleSort = (field: string) => {
       })
       if (!respuesta.success) throw new Error('No fue posible completar la copia')
 
-      const { copiados, ya_estaban, omitidos, numero_acuerdo_funeraria, acuerdo_adicional, acuerdo_creado } = respuesta.data
+      const { copiados, ya_estaban, omitidos, fuera_de_edad = [], numero_acuerdo_funeraria, acuerdo_adicional, acuerdo_creado } = respuesta.data
       setTraspasoLimite(null)
       setTraspasoResultado(
         [
@@ -1251,6 +1260,7 @@ const handleSort = (field: string) => {
             : '',
           ya_estaban.length ? `Ya estaban en ese acuerdo: ${ya_estaban.join(', ')}.` : '',
           omitidos.length ? `No se copiaron (titular o no activos): ${omitidos.join(', ')}.` : '',
+          fuera_de_edad.length ? `No se copiaron a Funeraria por pasar la edad permitida (75 años), siguen solo en Salud: ${fuera_de_edad.join(', ')}.` : '',
         ]
           .filter(Boolean)
           .join(' ')
@@ -1514,87 +1524,12 @@ const handleSort = (field: string) => {
     // ancho util en un telefono.
     <div className="space-y-6">
       {/* HEADER */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-3xl font-bold text-neutral-900">Salud</h1>
-          <p className="mt-1 text-sm text-neutral-500">
-            Acuerdos familiares de salud · El titular y sus beneficiarios comparten un mismo número de acuerdo
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={abrirBuscarModal}>
-            <FileSearch className="w-4 h-4" />
-            Ir a acuerdo
-          </Button>
-          {puedeEscribir && (
-            <Button size="sm" onClick={() => setWizardAbierto(true)}>
-              <PlusCircle className="w-4 h-4" />
-              Nuevo Acuerdo
-            </Button>
-          )}
-          {puedeEscribir && (
-            <Button variant="outline" size="sm" onClick={() => abrirTraspasoAcuerdo()}>
-              <ArrowRightLeft className="w-4 h-4" />
-              Traspaso
-            </Button>
-          )}
-          <ActionMenu
-            align="end"
-            trigger={
-              <button
-                type="button"
-                title="Más acciones"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 px-3 py-1.5 text-sm font-medium text-neutral-700 transition hover:bg-neutral-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1"
-              >
-                <MoreHorizontal className="h-4 w-4" />
-                Más
-              </button>
-            }
-            groups={[
-              [
-                {
-                  key: 'imprimir-listado',
-                  label: 'Imprimir listado',
-                  icon: <FileDown className="h-4 w-4 text-neutral-500" />,
-                  onSelect: () => abrirModalListado('pdf'),
-                },
-                {
-                  key: 'excel',
-                  label: 'Acuerdos en Excel',
-                  icon: <FileSpreadsheet className="h-4 w-4 text-emerald-600" />,
-                  onSelect: () => abrirModalListado('excel'),
-                },
-              ],
-              puedeEscribir
-                ? [
-                    {
-                      key: 'traspaso',
-                      label: 'Exportar a Funeraria',
-                      icon: <ArrowRightLeft className="h-4 w-4 text-primary-600" />,
-                      onSelect: () => void abrirTraspasoModal(),
-                    },
-                    {
-                      key: 'retirar',
-                      label: 'Retirar acuerdo',
-                      icon: <UserMinus className="h-4 w-4 text-amber-600" />,
-                      onSelect: abrirRetirarModal,
-                    },
-                  ]
-                : [],
-              puedeEliminar
-                ? [
-                    {
-                      key: 'eliminar',
-                      label: 'Eliminar',
-                      icon: <Trash2 className="h-4 w-4" />,
-                      onSelect: abrirEliminarModal,
-                      tone: 'danger' as const,
-                    },
-                  ]
-                : [],
-            ]}
-          />
-        </div>
+      {/* Los botones de las funciones van a la derecha de la búsqueda (02/12) */}
+      <div>
+        <h1 className="text-3xl font-bold text-neutral-900">Salud</h1>
+        <p className="mt-1 text-sm text-neutral-500">
+          Acuerdos familiares de salud · El titular y sus beneficiarios comparten un mismo número de acuerdo
+        </p>
       </div>
 
       {/* Solo se monta uno de los documentos imprimibles a la vez: si más de
@@ -1676,9 +1611,103 @@ const handleSort = (field: string) => {
         </Card>
       </div>
 
-      {/* TABS + BÚSQUEDA */}
+      {/* BÚSQUEDA + FUNCIONES, y debajo las pestañas */}
       <Card className="p-4">
-        <div className="flex flex-col md:flex-row md:items-center gap-3">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+          {/* Primero la búsqueda (02/12) */}
+          <div className="flex-1 min-w-[220px]">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 w-4 h-4" />
+              <Input
+                type="text"
+                placeholder="Buscar por expediente, cédula, nombre o número de acuerdo..."
+                value={busqueda}
+                onChange={(e) => {
+                  setBusqueda(e.target.value)
+                  setPaginaActual(1)
+                }}
+                className="pl-10"
+              />
+            </div>
+          </div>
+
+          {/* A la derecha, los botones de las funciones */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={abrirBuscarModal}>
+              <FileSearch className="w-4 h-4" />
+              Ir a acuerdo
+            </Button>
+            {puedeEscribir && (
+              <Button size="sm" onClick={() => setWizardAbierto(true)}>
+                <PlusCircle className="w-4 h-4" />
+                Nuevo Acuerdo
+              </Button>
+            )}
+            {puedeEscribir && (
+              <Button variant="outline" size="sm" onClick={() => abrirTraspasoAcuerdo()}>
+                <ArrowRightLeft className="w-4 h-4" />
+                Traspaso
+              </Button>
+            )}
+            <ActionMenu
+              align="end"
+              trigger={
+                <button
+                  type="button"
+                  title="Más acciones"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 px-3 py-1.5 text-sm font-medium text-neutral-700 transition hover:bg-neutral-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1"
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                  Más
+                </button>
+              }
+              groups={[
+                [
+                  {
+                    key: 'imprimir-listado',
+                    label: 'Imprimir listado',
+                    icon: <FileDown className="h-4 w-4 text-neutral-500" />,
+                    onSelect: () => abrirModalListado('pdf'),
+                  },
+                  {
+                    key: 'excel',
+                    label: 'Acuerdos en Excel',
+                    icon: <FileSpreadsheet className="h-4 w-4 text-emerald-600" />,
+                    onSelect: () => abrirModalListado('excel'),
+                  },
+                ],
+                puedeEscribir
+                  ? [
+                      {
+                        key: 'traspaso',
+                        label: 'Exportar a Funeraria',
+                        icon: <ArrowRightLeft className="h-4 w-4 text-primary-600" />,
+                        onSelect: () => void abrirTraspasoModal(),
+                      },
+                      {
+                        key: 'retirar',
+                        label: 'Retirar acuerdo',
+                        icon: <UserMinus className="h-4 w-4 text-amber-600" />,
+                        onSelect: abrirRetirarModal,
+                      },
+                    ]
+                  : [],
+                puedeEliminar
+                  ? [
+                      {
+                        key: 'eliminar',
+                        label: 'Eliminar',
+                        icon: <Trash2 className="h-4 w-4" />,
+                        onSelect: abrirEliminarModal,
+                        tone: 'danger' as const,
+                      },
+                    ]
+                  : [],
+              ]}
+            />
+          </div>
+        </div>
+        <div className="mt-3">
           {/*
               Cuatro pestanas no entran en el ancho de un telefono: median
               492px. Se deslizan en horizontal, que es el gesto esperado en
@@ -1704,21 +1733,6 @@ const handleSort = (field: string) => {
               </div>
             </div>
 
-          <div className="flex-1 min-w-[220px]">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 w-4 h-4" />
-              <Input
-                type="text"
-                placeholder="Buscar por expediente, cédula, nombre o número de acuerdo..."
-                value={busqueda}
-                onChange={(e) => {
-                  setBusqueda(e.target.value)
-                  setPaginaActual(1)
-                }}
-                className="pl-10"
-              />
-            </div>
-          </div>
         </div>
       </Card>
 
@@ -2142,16 +2156,36 @@ const handleSort = (field: string) => {
 
             <div>
               <div className="flex items-center justify-between mb-3">
-                <h4 className="text-sm font-semibold text-neutral-900">
-                  Beneficiarios ({gruposBeneficiariosVisibles.filter((b) => b.estado_acuerdo !== 'retirado').length})
-                </h4>
+                <div>
+                  <h4 className="text-sm font-semibold text-neutral-900">
+                    Beneficiarios ({gruposBeneficiariosVisibles.filter((b) => b.estado_acuerdo !== 'retirado').length})
+                  </h4>
+                  <p className="text-xs text-neutral-500">
+                    {beneficiariosActivosSalud}/{MAX_BENEFICIARIOS_SALUD} beneficiarios (+1 titular = máx. {MAX_BENEFICIARIOS_SALUD + 1} personas)
+                  </p>
+                </div>
                 {puedeEscribir && grupoActual.estado !== 'retirado' && (
-                  <Button size="sm" onClick={abrirNuevoBeneficiarioGrupo}>
+                  <Button
+                    size="sm"
+                    onClick={abrirNuevoBeneficiarioGrupo}
+                    disabled={limiteBeneficiariosSalud}
+                    title={
+                      limiteBeneficiariosSalud
+                        ? `Este acuerdo ya alcanzó el máximo de ${MAX_BENEFICIARIOS_SALUD} beneficiarios (${MAX_BENEFICIARIOS_SALUD + 1} personas incluyendo al titular)`
+                        : undefined
+                    }
+                  >
                     <UserPlus className="h-4 w-4" />
                     Agregar
                   </Button>
                 )}
               </div>
+
+              {limiteBeneficiariosSalud && grupoActual.estado !== 'retirado' && (
+                <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                  Este acuerdo ya tiene el máximo de {MAX_BENEFICIARIOS_SALUD} beneficiarios permitidos ({MAX_BENEFICIARIOS_SALUD + 1} personas incluyendo al titular). Para agregar uno nuevo, retira a alguno de los registrados o abre otro acuerdo de salud para este socio.
+                </div>
+              )}
 
                 <div className="overflow-x-auto rounded-lg border border-neutral-200">
                   <table className="min-w-full divide-y divide-neutral-200 text-sm">

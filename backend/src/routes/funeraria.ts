@@ -15,13 +15,19 @@ import {
   obtenerAcuerdo,
   crearAcuerdo,
   actualizarAcuerdo,
+  actualizarCodigoSocialAcuerdo,
   eliminarAcuerdo,
   cambiarEstado,
   retirarBeneficiarioAcuerdo,
   revertirFallecidoConNuevoAcuerdo,
   verificarSuspensionesAutomaticas,
 } from '../controllers/funerariaController';
-import { vistaPreviaTraspasoFuneraria, confirmarTraspasoFuneraria } from '../controllers/funerariaTraspasoController';
+import {
+  vistaPreviaTraspasoFuneraria,
+  confirmarTraspasoFuneraria,
+  listarTraspasosHoyFuneraria,
+  revertirTraspasoFuneraria,
+} from '../controllers/funerariaTraspasoController';
 import { authenticate } from '../middleware/authenticate';
 import { authorize } from '../middleware/authorize';
 
@@ -93,6 +99,12 @@ router.post('/acuerdos', authorize('funeraria', 'create'), crearAcuerdo);
 router.put('/acuerdos/:id', authorize('funeraria', 'update'), actualizarAcuerdo);
 
 /**
+ * PATCH /api/funeraria/acuerdos/:id/codigo-social
+ * Agregar o corregir el código sociales del acuerdo (solo desde Funeraria)
+ */
+router.patch('/acuerdos/:id/codigo-social', authorize('funeraria', 'update'), actualizarCodigoSocialAcuerdo);
+
+/**
  * DELETE /api/funeraria/acuerdos/:id
  * Eliminar un acuerdo sin movimientos registrados
  */
@@ -138,5 +150,12 @@ router.post(
  */
 router.get('/acuerdos/:id/traspaso', authorize('funeraria', 'read'), vistaPreviaTraspasoFuneraria);
 router.post('/acuerdos/:id/traspaso', authorize('funeraria', 'update'), confirmarTraspasoFuneraria);
+
+/**
+ * GET  /api/funeraria/traspasos/hoy             (traspasos de hoy sin revertir)
+ * POST /api/funeraria/traspasos/:id/revertir    (deshacer; solo el mismo día)
+ */
+router.get('/traspasos/hoy', authorize('funeraria', 'read'), listarTraspasosHoyFuneraria);
+router.post('/traspasos/:id/revertir', authorize('funeraria', 'update'), revertirTraspasoFuneraria);
 
 export default router;

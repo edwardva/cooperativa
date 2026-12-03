@@ -12,10 +12,38 @@
  *    está en otro expediente, se copia; nunca se mueve).
  */
 import type { Beneficiario, Prisma } from '@prisma/client';
+import { leerParametroNumerico } from '../services/tarifasService';
+import { cedulaParaGuardar, esCedulaDeMenor } from './cedulaMenor';
 
 type Cliente = Prisma.TransactionClient;
 
 export const MAX_BENEFICIARIOS_FUNERARIA = 8;
+
+/** Años cumplidos a una fecha (columnas DATE: se comparan en UTC) */
+export const edadAFecha = (nacimiento: Date, fecha: Date): number => {
+  const edad = fecha.getUTCFullYear() - nacimiento.getUTCFullYear();
+  const antesDelCumple =
+    fecha.getUTCMonth() < nacimiento.getUTCMonth() ||
+    (fecha.getUTCMonth() === nacimiento.getUTCMonth() && fecha.getUTCDate() < nacimiento.getUTCDate());
+  return antesDelCumple ? edad - 1 : edad;
+};
+
+/**
+ * Regla del 02/12: para disfrutar de la funeraria el beneficiario debe tener
+ * hasta 75 años (parámetro EDAD_MAXIMA_BENEFICIARIO_FUNERARIA). Salud no tiene
+ * límite de edad. Devuelve el mensaje de rechazo, o null si puede entrar
+ * (sin fecha de nacimiento no se puede verificar y no se bloquea).
+ */
+export async function motivoEdadBeneficiarioFuneraria(
+  persona: { nombre: string; apellido: string; fecha_nacimiento: Date | null },
+  fecha: Date = new Date()
+): Promise<string | null> {
+  if (!persona.fecha_nacimiento) return null;
+  const maxima = await leerParametroNumerico('EDAD_MAXIMA_BENEFICIARIO_FUNERARIA');
+  const edad = edadAFecha(persona.fecha_nacimiento, fecha);
+  if (edad <= maxima) return null;
+  return `${persona.nombre} ${persona.apellido} tiene ${edad} años: en funeraria el beneficiario debe tener ${maxima} años o menos.`;
+}
 
 export const esParentescoTitular = (parentesco: string | null | undefined) =>
   (parentesco ?? '').trim().toLowerCase() === 'titular';
@@ -86,14 +114,19 @@ export async function fichaParaFuneraria(
   parentesco: string
 ): Promise<Beneficiario> {
   if (persona.socio_id === socioId) return persona;
-  const existente = await tx.beneficiario.findUnique({
-    where: { socio_id_cedula: { socio_id: socioId, cedula: persona.cedula } },
-  });
+  // Un MENOR-N es correlativo de SU expediente: aquí el mismo número puede ser
+  // otro niño. No se busca; se copia con el siguiente MENOR-N de este socio.
+  const esMenor = esCedulaDeMenor(persona.cedula);
+  const existente = esMenor
+    ? null
+    : await tx.beneficiario.findUnique({
+        where: { socio_id_cedula: { socio_id: socioId, cedula: persona.cedula } },
+      });
   if (existente) return existente;
   return tx.beneficiario.create({
     data: {
       socio_id: socioId,
-      cedula: persona.cedula,
+      cedula: esMenor ? await cedulaParaGuardar(tx, socioId, 'MENOR') : persona.cedula,
       nombre: persona.nombre,
       apellido: persona.apellido,
       fecha_nacimiento: persona.fecha_nacimiento,

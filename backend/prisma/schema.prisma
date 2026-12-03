@@ -99,7 +99,7 @@ model Socio {
   foto                  Bytes? // Foto del socio almacenada como BLOB
   autorizado_nombre     String?     @db.VarChar(100) // Persona que autoriza al socio
   autorizado_cedula     String?     @db.VarChar(11) // Cédula del autorizado
-  codigo_social         String?     @db.VarChar(30) // Código de programas sociales
+  codigo_social         String?     @db.VarChar(30) // OBSOLETO desde el 02/12: el código sociales es del acuerdo de funeraria (acuerdos_funeraria.codigo_social)
   notas                 String?     @db.Text // Historial y observaciones
   created_at            DateTime    @default(now())
   updated_at            DateTime    @updatedAt
@@ -579,6 +579,9 @@ model AcuerdoFuneraria {
   tipo_acuerdo_id Int
   numero_acuerdo  String?        @unique @db.VarChar(20)
   numero_contrato String?        @db.VarChar(20)
+  // Código de programas sociales: es de ESTE acuerdo y solo se agrega o
+  // corrige desde Funeraria ("Sociales"). Antes vivía en socios.codigo_social.
+  codigo_social   String?        @db.VarChar(30)
   estado          EstadoServicio @default(activo)
 
   // COBERTURA: hasta que (ano, semana) quedo pagado el servicio.
@@ -1412,6 +1415,34 @@ model Caja {
 
   @@index([estado])
   @@map("cajas")
+}
+
+/// Cada traspaso de un acuerdo (Funeraria o Salud) a otro socio, con lo que
+/// hace falta para deshacerlo (02/12/2026). Regla de la cooperativa: solo se
+/// revierte el MISMO día (hora de Venezuela) en que se hizo; los de días
+/// anteriores ya no. Los traspasos hechos antes de esta tabla no se revierten.
+model TraspasoAcuerdo {
+  id                   Int       @id @default(autoincrement())
+  modulo               String    @db.VarChar(20) // 'funeraria' | 'salud'
+  /// Funeraria: el acuerdo es un registro y conserva su id
+  acuerdo_funeraria_id Int?
+  /// Número antes y después del traspaso (en Salud identifica al acuerdo)
+  numero_original      String?   @db.VarChar(20)
+  numero_final         String?   @db.VarChar(20)
+  socio_anterior_id    Int
+  socio_nuevo_id       Int
+  motivo               String    @db.Text
+  /// Qué cambió el traspaso y cómo dejarlo como estaba (ver reversionTraspaso.ts)
+  deshacer             Json
+  usuario_id           Int?
+  created_at           DateTime  @default(now())
+  revertido_at         DateTime?
+  revertido_por        Int?
+
+  @@index([modulo, created_at])
+  @@index([acuerdo_funeraria_id])
+  @@index([numero_final])
+  @@map("traspasos_acuerdo")
 }
 
 model AuditLog {
