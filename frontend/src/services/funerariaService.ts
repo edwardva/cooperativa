@@ -6,7 +6,13 @@
  */
 
 import apiClient from './api';
-import type { ConfirmarTraspasoData, ResultadoTraspaso, VistaPreviaTraspaso } from './traspasoAcuerdo';
+import type {
+  ConfirmarTraspasoData,
+  ResultadoReversion,
+  ResultadoTraspaso,
+  TraspasoDeHoy,
+  VistaPreviaTraspaso,
+} from './traspasoAcuerdo';
 
 // ============================================
 // TIPOS
@@ -53,10 +59,10 @@ export interface AcuerdoDetalle {
     direccion?: string | null;
     telefono?: string | null;
     email?: string | null;
-    /** Código de programas sociales (se edita con "Sociales" o desde Socios) */
-    codigo_social?: string | null;
     estado: string;
   } | null;
+  /** Código de programas sociales de ESTE acuerdo (solo se edita desde Funeraria con "Sociales") */
+  codigo_social?: string | null;
   tipo_acuerdo: {
     id: number;
     codigo: string;
@@ -317,6 +323,15 @@ export interface ActualizarAcuerdoData {
   fecha_inicio?: string;
 }
 
+/** Agrega o corrige el código sociales del acuerdo (queda registrado en el acuerdo) */
+export const actualizarCodigoSocialAcuerdo = async (
+  id: number,
+  codigo_social: string
+): Promise<ApiResponse<{ id: number; numero_acuerdo: string | null; codigo_social: string | null }>> => {
+  const response = await apiClient.patch(`/funeraria/acuerdos/${id}/codigo-social`, { codigo_social });
+  return response.data;
+};
+
 /**
  * Actualizar datos de un acuerdo de funeraria (tipo, número de acuerdo/contrato, fecha de inicio)
  */
@@ -486,5 +501,17 @@ export const confirmarTraspaso = async (
   data: ConfirmarTraspasoData
 ): Promise<ApiResponse<ResultadoTraspaso>> => {
   const response = await apiClient.post(`/funeraria/acuerdos/${acuerdoId}/traspaso`, data);
+  return response.data;
+};
+
+/** Traspasos de funeraria hechos hoy que todavía se pueden revertir */
+export const traspasosDeHoy = async (): Promise<ApiResponse<TraspasoDeHoy[]>> => {
+  const response = await apiClient.get('/funeraria/traspasos/hoy');
+  return response.data;
+};
+
+/** Revierte un traspaso (solo el mismo día en que se hizo) */
+export const revertirTraspaso = async (traspasoId: number): Promise<ApiResponse<ResultadoReversion>> => {
+  const response = await apiClient.post(`/funeraria/traspasos/${traspasoId}/revertir`);
   return response.data;
 };

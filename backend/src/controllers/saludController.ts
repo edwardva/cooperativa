@@ -5,7 +5,7 @@
  * Gestión de acuerdos de servicio de salud.
  *
  * A diferencia de Funeraria (un acuerdo independiente por beneficiario), en
- * Salud el titular y todos sus beneficiarios (sin límite de cantidad) comparten UN mismo
+ * Salud el titular y sus beneficiarios (máximo 8) comparten UN mismo
  * "número de acuerdo" con una sola cuota familiar: cada persona sigue
  * teniendo su propia fila en AcuerdoSalud (una por beneficiario), pero todas
  * comparten el mismo valor de numero_acuerdo, y la suspensión/reactivación
@@ -20,7 +20,8 @@ import { logger } from '../utils/logger';
 import { registrarAuditoria } from '../services/auditoriaService';
 import { bloquearSocios } from '../utils/bloqueos';
 import { motivoNoHabilitado, RESPUESTA_NO_HABILITADO } from '../utils/socioHabilitado';
-import { cedulaParaGuardar, esPedidoDeMenor } from '../utils/cedulaMenor';
+import { cedulaParaGuardar, esCedulaDeMenor, esPedidoDeMenor } from '../utils/cedulaMenor';
+import { MAX_BENEFICIARIOS_SALUD, contarActivosEnAcuerdoSalud, mensajeLimiteSalud } from '../utils/miembrosSalud';
 import { obtenerOCrearFichaTitular } from '../utils/fichaTitular';
 import { leerParametroNumerico } from '../services/tarifasService';
 import {
@@ -29,13 +30,15 @@ import {
   contarActivosEnAcuerdo,
   fichaParaFuneraria,
   membresiaVigente,
+  motivoEdadBeneficiarioFuneraria,
 } from '../utils/miembrosFuneraria';
 
 // REGLA DE NEGOCIO: Suspensión automática a las 11 semanas sin pago
 const SEMANAS_LIMITE_SUSPENSION = 11;
 const SEMANAS_ALERTA_PROXIMO_SUSPENDER = 10;
-// REGLA DE NEGOCIO: los acuerdos de salud NO tienen tope de beneficiarios; el
-// límite de 8 por acuerdo aplica únicamente a Funeraria.
+// REGLA DE NEGOCIO (02/12): igual que en Funeraria, máximo 8 beneficiarios por
+// acuerdo de salud (9 personas con el titular); ver utils/miembrosSalud.ts.
+// Salud NO tiene límite de edad (el de 75 años es solo de Funeraria).
 
 // Mismo catálogo que sociosController.ts (duplicado intencionalmente: Salud
 // crea filas de Beneficiario directamente al armar un grupo nuevo).
@@ -271,7 +274,7 @@ const obtenerOCrearBeneficiario = obtenerOCrearFichaTitular;
 /**
  * Encuentra (por cédula) o crea un beneficiario del socio.
  *
- * Los acuerdos de salud no tienen tope de beneficiarios.
+ * El tope de 8 beneficiarios por acuerdo lo valida quien llama.
  *
  * Si la persona ya existe (en esta familia o en otro expediente, p. ej. es
  * socio de la cooperativa) se reutiliza su ficha. Si es de otro expediente, el
@@ -306,6 +309,13 @@ async function encontrarOCrearBeneficiarioFamiliar(
     if (deEstaFamilia) {
       return { beneficiario: deEstaFamilia, parentescoEnAcuerdo: esTitular(deEstaFamilia.parentesco) ? datos.parentesco : null };
     }
+    // MENOR-N es correlativo de cada expediente (02/12): en otro expediente
+    // el mismo número es otro niño, así que no se enlaza
+    if (esCedulaDeMenor(datos.cedula)) {
+      const err: any = new Error(`La identificación ${datos.cedula} no existe en este expediente. Para un menor nuevo sin cédula escribe solo MENOR.`);
+      err.code = 'CEDULA_MENOR_INEXISTENTE';
+      throw err;
+    }
     const deOtroExpediente =
       existentes.find((b) => esTitular(b.parentesco) && b.socio.estado === 'activo') ??
       existentes.find((b) => esTitular(b.parentesco)) ??
@@ -319,7 +329,7 @@ async function encontrarOCrearBeneficiarioFamiliar(
   const beneficiario = await tx.beneficiario.create({
     data: {
       socio_id: socioId,
-      cedula: await cedulaParaGuardar(tx, datos.cedula),
+      cedula: await cedulaParaGuardar(tx, socioId, datos.cedula),
       nombre: datos.nombre,
       apellido: datos.apellido,
       fecha_nacimiento: new Date(datos.fecha_nacimiento),
@@ -979,6 +989,19 @@ export const crearGrupoAcuerdo = async (req: Request, res: Response): Promise<vo
       return;
     }
 
+    // Máximo 8 beneficiarios por acuerdo (los registrados como fallecidos no ocupan cupo)
+    const vivos = data.beneficiarios.filter((b) => b.estado !== 'fallecido').length;
+    if (vivos > MAX_BENEFICIARIOS_SALUD) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'LIMITE_BENEFICIARIOS_SALUD',
+          message: `Un acuerdo de salud admite máximo ${MAX_BENEFICIARIOS_SALUD} beneficiarios (${MAX_BENEFICIARIOS_SALUD + 1} personas incluyendo al titular) y se enviaron ${vivos}.`,
+        },
+      });
+      return;
+    }
+
     const fechaInicio = data.fecha_inicio ? new Date(data.fecha_inicio) : new Date();
 
     const rows = await prisma.$transaction(async (tx) => {
@@ -1043,7 +1066,7 @@ export const crearGrupoAcuerdo = async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    if (['CEDULA_DUPLICADA', 'TITULAR_COMO_BENEFICIARIO'].includes(error.code)) {
+    if (['CEDULA_DUPLICADA', 'TITULAR_COMO_BENEFICIARIO', 'CEDULA_MENOR_INEXISTENTE'].includes(error.code)) {
       res.status(409).json({ success: false, error: { code: error.code, message: error.message } });
       return;
     }
@@ -1103,6 +1126,17 @@ export const agregarBeneficiarioAGrupo = async (req: Request, res: Response): Pr
         const err: any = new Error('Esta persona ya forma parte de este acuerdo de salud');
         err.code = 'BENEFICIARIO_YA_EN_GRUPO';
         throw err;
+      }
+
+      // Máximo 8 beneficiarios por acuerdo (02/12). Quien entra registrado
+      // como fallecido no ocupa cupo.
+      if (datos.estado !== 'fallecido') {
+        const activos = await contarActivosEnAcuerdoSalud(tx, numeroAcuerdo);
+        if (activos >= MAX_BENEFICIARIOS_SALUD) {
+          const err: any = new Error(mensajeLimiteSalud(numeroAcuerdo, activos));
+          err.code = 'LIMITE_BENEFICIARIOS_SALUD';
+          throw err;
+        }
       }
 
       // Estuvo en este acuerdo y fue retirada: se reincorpora en su mismo renglón
@@ -1166,8 +1200,12 @@ export const agregarBeneficiarioAGrupo = async (req: Request, res: Response): Pr
       return;
     }
 
-    if (['BENEFICIARIO_YA_EN_GRUPO', 'TITULAR_COMO_BENEFICIARIO'].includes(error.code)) {
+    if (['BENEFICIARIO_YA_EN_GRUPO', 'TITULAR_COMO_BENEFICIARIO', 'CEDULA_MENOR_INEXISTENTE'].includes(error.code)) {
       res.status(409).json({ success: false, error: { code: error.code, message: error.message } });
+      return;
+    }
+    if (error.code === 'LIMITE_BENEFICIARIOS_SALUD') {
+      res.status(400).json({ success: false, error: { code: error.code, message: error.message } });
       return;
     }
 
@@ -1872,7 +1910,13 @@ export const importarGrupoAFuneraria = async (req: Request, res: Response): Prom
     const omitidas = filas.filter(
       (f) => esFilaTitular(f) || f.beneficiario.estado !== 'activo' || f.beneficiario.cedula === socio.cedula
     );
-    const filasCandidatas = filas.filter((f) => !omitidas.includes(f));
+    // Funeraria admite beneficiarios de hasta 75 años (02/12); en Salud no hay
+    // límite de edad, así que quien lo pasa se queda solo en Salud
+    const fueraDeEdad: typeof filas = [];
+    for (const f of filas) {
+      if (!omitidas.includes(f) && (await motivoEdadBeneficiarioFuneraria(f.beneficiario))) fueraDeEdad.push(f);
+    }
+    const filasCandidatas = filas.filter((f) => !omitidas.includes(f) && !fueraDeEdad.includes(f));
 
     // En funeraria la ficha es siempre del expediente del titular. Quien en
     // Salud viene de otro expediente (p. ej. otro socio que es su hermano) se
@@ -1883,7 +1927,10 @@ export const importarGrupoAFuneraria = async (req: Request, res: Response): Prom
         const local =
           f.beneficiario.socio_id === socioId
             ? f.beneficiario
-            : await prisma.beneficiario.findUnique({
+            : // Un MENOR-N de otro expediente no se busca aquí: el número es de su expediente
+              esCedulaDeMenor(f.beneficiario.cedula)
+              ? null
+              : await prisma.beneficiario.findUnique({
                 where: { socio_id_cedula: { socio_id: socioId, cedula: f.beneficiario.cedula } },
               });
         return { fila: f, persona: f.beneficiario, local };
@@ -1919,7 +1966,7 @@ export const importarGrupoAFuneraria = async (req: Request, res: Response): Prom
     if (!acuerdoFuneraria && data.beneficiario_ids.length > 0 && aCopiar.length === 0) {
       res.status(400).json({
         success: false,
-        error: { code: 'NADA_QUE_COPIAR', message: 'Ninguna de las personas seleccionadas se puede copiar: no se creó el acuerdo de funeraria.' },
+        error: { code: 'NADA_QUE_COPIAR', message: 'Ninguna de las personas seleccionadas se puede copiar (no activas o mayores de la edad que admite la funeraria): no se creó el acuerdo de funeraria.' },
       });
       return;
     }
@@ -2068,6 +2115,7 @@ export const importarGrupoAFuneraria = async (req: Request, res: Response): Prom
         copiados: alElegido.map(nombreC),
         ya_estaban: yaEstaban.map(nombreC),
         omitidos: omitidas.map((f) => nombre(f.beneficiario)),
+        fuera_de_edad: fueraDeEdad.map((f) => nombre(f.beneficiario)),
         acuerdo_adicional: adicional
           ? { id: adicional.id, numero_acuerdo: adicional.numero_acuerdo, copiados: sobrantes.map(nombreC) }
           : null,
@@ -2254,8 +2302,22 @@ export const importarDesdeFuneraria = async (req: Request, res: Response): Promi
     // persona puede ser beneficiaria de varios acuerdos (10/11). Solo no se
     // repite dentro del mismo acuerdo (yaEstaban).
 
-    // Salud no tiene tope de beneficiarios: se copian todos los seleccionados
+    // Tope de 8 beneficiarios por acuerdo de salud (02/12): o caben todos los
+    // seleccionados o no se copia nadie
     const nuevos = aReincorporar.length + aCrear.length;
+    if (nuevos > 0) {
+      const activos = crearAcuerdo ? 0 : await contarActivosEnAcuerdoSalud(prisma, numeroAcuerdo);
+      if (activos + nuevos > MAX_BENEFICIARIOS_SALUD) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'LIMITE_BENEFICIARIOS_SALUD',
+            message: `${mensajeLimiteSalud(numeroAcuerdo, activos, nuevos)} Desmarque a algunos: no se copió a nadie.`,
+          },
+        });
+        return;
+      }
+    }
     // Se puede abrir solo con el titular (no se envió a nadie), pero no si se
     // eligieron personas y ninguna se puede copiar
     if (crearAcuerdo && nuevos === 0 && data.beneficiario_ids.length > 0) {

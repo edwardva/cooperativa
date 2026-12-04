@@ -31,7 +31,12 @@ import {
   importarGrupoAFuneraria,
   verificarSuspensionesAutomaticas,
 } from '../controllers/saludController';
-import { vistaPreviaTraspasoSalud, confirmarTraspasoSalud } from '../controllers/saludTraspasoController';
+import {
+  vistaPreviaTraspasoSalud,
+  confirmarTraspasoSalud,
+  listarTraspasosHoySalud,
+  revertirTraspasoSalud,
+} from '../controllers/saludTraspasoController';
 import { authenticate } from '../middleware/authenticate';
 import { authorize } from '../middleware/authorize';
 
@@ -93,6 +98,9 @@ router.get('/socios/:socioId/numero-sugerido-funeraria', authorize('salud', 'rea
 // TRASPASO del acuerdo a otro socio registrado (fallecimiento, migración...)
 router.get('/grupos/:numeroAcuerdo/traspaso', authorize('salud', 'read'), vistaPreviaTraspasoSalud);
 router.post('/grupos/:numeroAcuerdo/traspaso', authorize('salud', 'update'), confirmarTraspasoSalud);
+// Revertir un traspaso: solo el mismo día en que se hizo (02/12)
+router.get('/traspasos/hoy', authorize('salud', 'read'), listarTraspasosHoySalud);
+router.post('/traspasos/:id/revertir', authorize('salud', 'update'), revertirTraspasoSalud);
 
 /**
  * POST /api/salud/verificar-suspensiones

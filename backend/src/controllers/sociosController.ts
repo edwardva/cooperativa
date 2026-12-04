@@ -21,7 +21,9 @@ import {
   esParentescoTitular,
   membresiaVigente,
   membresiasVigentesDe,
+  motivoEdadBeneficiarioFuneraria,
 } from '../utils/miembrosFuneraria';
+import { MAX_BENEFICIARIOS_SALUD, contarActivosEnAcuerdoSalud, mensajeLimiteSalud } from '../utils/miembrosSalud';
 
 // ============================================
 // SCHEMAS DE VALIDACIÓN
@@ -1621,6 +1623,18 @@ export const agregarBeneficiario = async (req: Request, res: Response): Promise<
       return;
     }
 
+    // Funeraria: el beneficiario debe tener hasta 75 años a su fecha de ingreso
+    if (acuerdoId) {
+      const fueraDeEdad = await motivoEdadBeneficiarioFuneraria(
+        { nombre: datos.nombre, apellido: datos.apellido, fecha_nacimiento: new Date(datos.fecha_nacimiento) },
+        new Date(datos.fecha_ingreso)
+      );
+      if (fueraDeEdad) {
+        res.status(400).json({ success: false, error: { code: 'EDAD_BENEFICIARIO_EXCEDIDA', message: fueraDeEdad } });
+        return;
+      }
+    }
+
     // Tope de 8 beneficiarios activos por acuerdo (9 personas con el titular).
     // Quien falleció o fue retirado libera su cupo; la fila "titular" no cuenta.
     if (acuerdoId && (await contarActivosEnAcuerdo(prisma, acuerdoId)) >= MAX_BENEFICIARIOS_FUNERARIA) {
@@ -1671,7 +1685,7 @@ export const agregarBeneficiario = async (req: Request, res: Response): Promise<
             data: { ...datosPersona, estado: 'activo' },
           })
         : await tx.beneficiario.create({
-            data: { socio_id: id, cedula: await cedulaParaGuardar(tx, datos.cedula), ...datosPersona },
+            data: { socio_id: id, cedula: await cedulaParaGuardar(tx, id, datos.cedula), ...datosPersona },
           });
 
       if (acuerdoId) {
@@ -1826,6 +1840,23 @@ export const actualizarBeneficiario = async (req: Request, res: Response): Promi
           return;
         }
       }
+
+      // Salud también tiene tope de 8 por acuerdo (02/12). Código propio: el de
+      // funeraria abre en pantalla la opción de crear otro acuerdo de funeraria
+      const filasSalud = await prisma.acuerdoSalud.findMany({
+        where: { beneficiario_id: beneficiarioExistente.id, estado: { not: 'retirado' }, numero_acuerdo: { not: null } },
+        select: { numero_acuerdo: true },
+      });
+      for (const { numero_acuerdo } of filasSalud) {
+        const activos = await contarActivosEnAcuerdoSalud(prisma, numero_acuerdo!);
+        if (activos >= MAX_BENEFICIARIOS_SALUD) {
+          res.status(400).json({
+            success: false,
+            error: { code: 'LIMITE_BENEFICIARIOS_SALUD', message: `No se puede reactivar. ${mensajeLimiteSalud(numero_acuerdo!, activos)}` },
+          });
+          return;
+        }
+      }
     }
 
     // Preparar datos de actualización
@@ -1846,7 +1877,7 @@ export const actualizarBeneficiario = async (req: Request, res: Response): Promi
         // Si ya era un MENOR-N conserva su número; si no, recibe el siguiente
         datosActualizacion.cedula = /^MENOR-\d+$/.test(beneficiarioExistente.cedula)
           ? beneficiarioExistente.cedula
-          : await cedulaParaGuardar(tx, datos.cedula!);
+          : await cedulaParaGuardar(tx, beneficiarioExistente.socio_id, datos.cedula!);
       }
 
       const beneficiario = await tx.beneficiario.update({

@@ -111,7 +111,7 @@ export const ModalImportarDesdeSalud = ({ open, onClose, onCompletado, acuerdo, 
         acuerdo_funeraria_id: acuerdo.id,
         ...(conAdicional ? { acuerdo_adicional: { numero_acuerdo: numeroAdicional.trim() } } : {}),
       })
-      const { copiados, ya_estaban, omitidos, acuerdo_adicional } = respuesta.data
+      const { copiados, ya_estaban, omitidos, fuera_de_edad = [], acuerdo_adicional } = respuesta.data
       setLimite(null)
       setResultado({
         exito: true,
@@ -122,6 +122,7 @@ export const ModalImportarDesdeSalud = ({ open, onClose, onCompletado, acuerdo, 
             : '',
           ya_estaban.length ? `Ya estaban en este acuerdo: ${ya_estaban.join(', ')}.` : '',
           omitidos.length ? `No se copiaron (titular o no activos): ${omitidos.join(', ')}.` : '',
+          fuera_de_edad.length ? `No se copiaron a Funeraria por pasar la edad permitida (75 años), siguen solo en Salud: ${fuera_de_edad.join(', ')}.` : '',
           'En Salud no se cambió nada.',
         ]
           .filter(Boolean)

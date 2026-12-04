@@ -78,7 +78,7 @@ export const PARAMETROS_COLECTA = {
   },
   EDAD_MAXIMA_BENEFICIARIO_FUNERARIA: {
     porDefecto: 75,
-    descripcion: 'Edad máxima de un beneficiario de funeraria (desde 0 años)',
+    descripcion: 'Edad máxima de un beneficiario de funeraria para disfrutar del servicio (desde 0 años)',
   },
   DIAS_ESPERA_FUNERARIA: {
     porDefecto: 60,

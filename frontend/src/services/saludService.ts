@@ -10,7 +10,13 @@
  */
 
 import apiClient from './api';
-import type { ConfirmarTraspasoData, ResultadoTraspaso, VistaPreviaTraspaso } from './traspasoAcuerdo';
+import type {
+  ConfirmarTraspasoData,
+  ResultadoReversion,
+  ResultadoTraspaso,
+  TraspasoDeHoy,
+  VistaPreviaTraspaso,
+} from './traspasoAcuerdo';
 
 // ============================================
 // TIPOS
@@ -217,6 +223,8 @@ export interface ImportarFunerariaResultado {
   ya_estaban: string[];
   /** El titular y quien no está activo no se copian */
   omitidos: string[];
+  /** Mayores de la edad que admite la funeraria (75): se quedan solo en Salud */
+  fuera_de_edad?: string[];
   /** Acuerdo creado con los que no cupieron en el elegido */
   acuerdo_adicional: { id: number; numero_acuerdo: string; copiados: string[] } | null;
 }
@@ -590,5 +598,17 @@ export const confirmarTraspaso = async (
   data: ConfirmarTraspasoData
 ): Promise<ApiResponse<ResultadoTraspaso>> => {
   const response = await apiClient.post(`/salud/grupos/${encodeURIComponent(numeroAcuerdo)}/traspaso`, data);
+  return response.data;
+};
+
+/** Traspasos de salud hechos hoy que todavía se pueden revertir */
+export const traspasosDeHoy = async (): Promise<ApiResponse<TraspasoDeHoy[]>> => {
+  const response = await apiClient.get('/salud/traspasos/hoy');
+  return response.data;
+};
+
+/** Revierte un traspaso (solo el mismo día en que se hizo) */
+export const revertirTraspaso = async (traspasoId: number): Promise<ApiResponse<ResultadoReversion>> => {
+  const response = await apiClient.post(`/salud/traspasos/${traspasoId}/revertir`);
   return response.data;
 };

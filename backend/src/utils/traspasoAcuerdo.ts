@@ -184,7 +184,10 @@ export const datosFallecimiento = (origen: Beneficiario, destino: Beneficiario) 
 export const textoMotivo = (datos: Pick<ConfirmarTraspaso, 'motivo' | 'detalle'>) =>
   datos.detalle ? `${datos.motivo}: ${datos.detalle}` : datos.motivo;
 
-/** Deja constancia del traspaso en las notas de los dos expedientes */
+/**
+ * Deja constancia del traspaso en las notas de los dos expedientes. Devuelve
+ * las líneas agregadas, para quitarlas si el traspaso se revierte.
+ */
 export async function anotarTraspasoEnExpedientes(
   tx: Cliente,
   modulo: 'funeraria' | 'salud',
@@ -194,7 +197,7 @@ export async function anotarTraspasoEnExpedientes(
   nuevo: Socio,
   motivo: string,
   usuarioId: number
-): Promise<void> {
+): Promise<Array<{ socio_id: number; texto: string }>> {
   const fecha = new Date().toISOString().slice(0, 10);
   const nombreModulo = modulo === 'funeraria' ? 'funeraria' : 'salud';
   const numeros = numeroOriginal === numeroFinal ? numeroOriginal : `${numeroOriginal} (ahora ${numeroFinal})`;
@@ -215,6 +218,7 @@ export async function anotarTraspasoEnExpedientes(
       data: { notas: [actual?.notas?.trim(), nota].filter(Boolean).join('\n') },
     });
   }
+  return notas.map(([socio, texto]) => ({ socio_id: socio.id, texto }));
 }
 
 /** Respuesta HTTP común para los errores del traspaso */

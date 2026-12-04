@@ -17,7 +17,18 @@ import { prisma } from '../lib/prisma';
 import { logger } from '../utils/logger';
 import { registrarAuditoria } from '../services/auditoriaService';
 import { obtenerOCrearFichaTitular } from '../utils/fichaTitular';
-import { agregarAlAcuerdo, retirarDelAcuerdo } from '../utils/miembrosFuneraria';
+import { agregarAlAcuerdo, membresiaVigente, retirarDelAcuerdo } from '../utils/miembrosFuneraria';
+import {
+  type DeshacerFuneraria,
+  borrarFichasCreadas,
+  errorCambiosPosteriores,
+  fichaAntes,
+  quitarNotas,
+  restaurarFichas,
+  traspasoParaRevertir,
+  traspasosDeHoy,
+} from '../utils/reversionTraspaso';
+import { bloquearSocios } from '../utils/bloqueos';
 import {
   ErrorTraspaso,
   type PersonaTraspaso,
@@ -199,7 +210,24 @@ export const confirmarTraspasoFuneraria = async (req: Request, res: Response): P
         }
 
         const hoy = new Date();
+        // Lo necesario para revertir el traspaso el mismo día (02/12)
+        const deshacer: DeshacerFuneraria = {
+          tipo: 'funeraria',
+          acuerdo: { beneficiario_id: plan.acuerdo.beneficiario_id, numero_acuerdo: plan.acuerdo.numero_acuerdo },
+          ficha_titular_nuevo: 0,
+          membresias_retiradas: [],
+          membresias_creadas: [],
+          fichas_creadas: [],
+          fichas_modificadas: [],
+          notas: [],
+        };
+        const teniaFichaTitular = await tx.beneficiario.findFirst({
+          where: { socio_id: plan.nuevo.id, parentesco: { equals: 'titular', mode: 'insensitive' } },
+          select: { id: true },
+        });
         const fichaNuevo = await obtenerOCrearFichaTitular(tx, plan.nuevo.id);
+        deshacer.ficha_titular_nuevo = fichaNuevo.id;
+        if (!teniaFichaTitular) deshacer.fichas_creadas.push(fichaNuevo.id);
         const detalle: Array<{ cedula: string; accion: string; ficha_origen: number; ficha_destino: number | null }> = [];
 
         for (const p of plan.personas) {
@@ -207,7 +235,9 @@ export const confirmarTraspasoFuneraria = async (req: Request, res: Response): P
           if (p.accion === 'pasa') {
             const copia = await copiarFichaAExpediente(tx, p.origen, plan.nuevo.id, parentescoDe.get(p.clave)!);
             destinoId = copia.id;
+            deshacer.fichas_creadas.push(copia.id);
           } else if (p.accion === 'reutiliza') {
+            deshacer.fichas_modificadas.push(fichaAntes(p.destino!));
             await tx.beneficiario.update({
               where: { id: p.destino!.id },
               data: {
@@ -219,8 +249,16 @@ export const confirmarTraspasoFuneraria = async (req: Request, res: Response): P
           }
           // La ficha del expediente anterior sale del acuerdo y queda como
           // historial; la del nuevo expediente entra en su lugar
+          const renglonOrigen = await membresiaVigente(tx, plan.acuerdo.id, p.origen.id);
+          if (renglonOrigen) deshacer.membresias_retiradas.push(renglonOrigen.id);
           await retirarDelAcuerdo(tx, plan.acuerdo.id, p.origen.id, hoy);
-          if (destinoId !== null) await agregarAlAcuerdo(tx, plan.acuerdo.id, [destinoId], hoy);
+          if (destinoId !== null) {
+            const agregados = await agregarAlAcuerdo(tx, plan.acuerdo.id, [destinoId], hoy);
+            if (agregados.length > 0) {
+              const renglonNuevo = await membresiaVigente(tx, plan.acuerdo.id, destinoId);
+              if (renglonNuevo) deshacer.membresias_creadas.push(renglonNuevo.id);
+            }
+          }
           detalle.push({ cedula: p.cedula, accion: p.accion, ficha_origen: p.origen.id, ficha_destino: destinoId });
         }
 
@@ -229,7 +267,7 @@ export const confirmarTraspasoFuneraria = async (req: Request, res: Response): P
           data: { beneficiario_id: fichaNuevo.id, numero_acuerdo: plan.numeroFinal },
         });
 
-        await anotarTraspasoEnExpedientes(
+        deshacer.notas = await anotarTraspasoEnExpedientes(
           tx,
           'funeraria',
           plan.acuerdo.numero_acuerdo || `#${plan.acuerdo.id}`,
@@ -239,6 +277,20 @@ export const confirmarTraspasoFuneraria = async (req: Request, res: Response): P
           motivo,
           req.user!.userId
         );
+
+        const traspaso = await tx.traspasoAcuerdo.create({
+          data: {
+            modulo: 'funeraria',
+            acuerdo_funeraria_id: plan.acuerdo.id,
+            numero_original: plan.acuerdo.numero_acuerdo,
+            numero_final: actualizado.numero_acuerdo,
+            socio_anterior_id: plan.anterior.id,
+            socio_nuevo_id: plan.nuevo.id,
+            motivo,
+            deshacer: deshacer as unknown as Prisma.InputJsonValue,
+            usuario_id: req.user!.userId,
+          },
+        });
 
         await registrarAuditoria(tx, {
           req,
@@ -259,18 +311,19 @@ export const confirmarTraspasoFuneraria = async (req: Request, res: Response): P
           },
         });
 
-        return { plan, actualizado };
+        return { plan, actualizado, traspasoId: traspaso.id };
       },
       { timeout: 30_000 }
     );
 
-    const { plan, actualizado } = resultado;
+    const { plan, actualizado, traspasoId } = resultado;
     logger.info(
       `Acuerdo de funeraria ${plan.acuerdo.id} traspasado de ${plan.anterior.codigo_socio} a ${plan.nuevo.codigo_socio} (número ${actualizado.numero_acuerdo})`
     );
     res.json({
       success: true,
       data: {
+        traspaso_id: traspasoId,
         acuerdo_id: actualizado.id,
         numero_anterior: plan.acuerdo.numero_acuerdo,
         numero_acuerdo: actualizado.numero_acuerdo,
@@ -282,6 +335,134 @@ export const confirmarTraspasoFuneraria = async (req: Request, res: Response): P
   } catch (error) {
     if (!responderErrorTraspaso(res, error, 'Ocurrió un error al traspasar el acuerdo. No se cambió nada; intenta de nuevo.')) {
       logger.error('Error al traspasar acuerdo de funeraria:', error);
+    }
+  }
+};
+
+// ============================================
+// REVERTIR EL TRASPASO (solo el mismo día, 02/12)
+// ============================================
+
+/**
+ * GET /api/funeraria/traspasos/hoy
+ * Traspasos de funeraria hechos hoy que todavía se pueden revertir.
+ */
+export const listarTraspasosHoyFuneraria = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    res.json({ success: true, data: await traspasosDeHoy(prisma, 'funeraria') });
+  } catch (error) {
+    if (!responderErrorTraspaso(res, error, 'Error al listar los traspasos de hoy')) {
+      logger.error('Error al listar traspasos de funeraria de hoy:', error);
+    }
+  }
+};
+
+/**
+ * POST /api/funeraria/traspasos/:id/revertir
+ * Devuelve el acuerdo al titular anterior, como estaba antes del traspaso.
+ * Solo el mismo día y si el acuerdo no tuvo otros cambios después. Todo o nada.
+ */
+export const revertirTraspasoFuneraria = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(req.params.id!);
+    if (isNaN(id)) throw new ErrorTraspaso(400, 'INVALID_ID', 'Traspaso inválido');
+
+    const resultado = await prisma.$transaction(
+      async (tx) => {
+        const previo = await traspasoParaRevertir(tx, id, 'funeraria');
+        await bloquearSocios(tx, [previo.socio_anterior_id, previo.socio_nuevo_id]);
+        // Releer después del bloqueo (otro usuario pudo revertirlo en paralelo)
+        const traspaso = await traspasoParaRevertir(tx, id, 'funeraria');
+        const d = traspaso.deshacer as unknown as DeshacerFuneraria;
+        const acuerdoId = traspaso.acuerdo_funeraria_id!;
+
+        const posterior = await tx.traspasoAcuerdo.count({
+          where: { modulo: 'funeraria', acuerdo_funeraria_id: acuerdoId, id: { gt: traspaso.id }, revertido_at: null },
+        });
+        if (posterior > 0) {
+          throw errorCambiosPosteriores('después de este hubo otro traspaso del mismo acuerdo; revierte primero el más reciente.');
+        }
+
+        const acuerdo = await tx.acuerdoFuneraria.findUnique({ where: { id: acuerdoId } });
+        if (!acuerdo) throw new ErrorTraspaso(404, 'ACUERDO_NOT_FOUND', 'El acuerdo de funeraria ya no existe.');
+        if (acuerdo.beneficiario_id !== d.ficha_titular_nuevo || acuerdo.numero_acuerdo !== traspaso.numero_final) {
+          throw errorCambiosPosteriores('el titular o el número del acuerdo cambiaron después del traspaso.');
+        }
+
+        const vigentes = await tx.acuerdoFunerariaBeneficiario.findMany({
+          where: { acuerdo_id: acuerdoId, fecha_retiro: null },
+          select: { id: true },
+        });
+        const creados = new Set(d.membresias_creadas);
+        if (vigentes.length !== creados.size || vigentes.some((v) => !creados.has(v.id))) {
+          throw errorCambiosPosteriores('después del traspaso se agregaron o retiraron beneficiarios de este acuerdo.');
+        }
+
+        if (d.acuerdo.numero_acuerdo && d.acuerdo.numero_acuerdo !== acuerdo.numero_acuerdo) {
+          const ocupado = await tx.acuerdoFuneraria.findUnique({
+            where: { numero_acuerdo: d.acuerdo.numero_acuerdo },
+            select: { id: true },
+          });
+          if (ocupado && ocupado.id !== acuerdoId) {
+            throw errorCambiosPosteriores(`el número ${d.acuerdo.numero_acuerdo} ya lo usa otro acuerdo.`);
+          }
+        }
+
+        // Deshacer: sacar a las fichas del expediente nuevo, volver a abrir los
+        // renglones del expediente anterior y devolver titular y número
+        await tx.acuerdoFunerariaBeneficiario.deleteMany({ where: { id: { in: d.membresias_creadas } } });
+        await tx.acuerdoFunerariaBeneficiario.updateMany({
+          where: { id: { in: d.membresias_retiradas } },
+          data: { fecha_retiro: null },
+        });
+        await tx.acuerdoFuneraria.update({
+          where: { id: acuerdoId },
+          data: { beneficiario_id: d.acuerdo.beneficiario_id, numero_acuerdo: d.acuerdo.numero_acuerdo },
+        });
+        await restaurarFichas(tx, d.fichas_modificadas);
+        const fichasConservadas = await borrarFichasCreadas(tx, d.fichas_creadas);
+        await quitarNotas(tx, d.notas);
+
+        await tx.traspasoAcuerdo.update({
+          where: { id: traspaso.id },
+          data: { revertido_at: new Date(), revertido_por: req.user!.userId },
+        });
+
+        await registrarAuditoria(tx, {
+          req,
+          accion: 'REVERTIR_TRASPASO',
+          modulo: 'funeraria',
+          registro_id: acuerdoId,
+          antes: { numero_acuerdo: traspaso.numero_final, titular_ficha: d.ficha_titular_nuevo },
+          despues: {
+            traspaso_id: traspaso.id,
+            numero_acuerdo: d.acuerdo.numero_acuerdo,
+            titular_ficha: d.acuerdo.beneficiario_id,
+            fichas_conservadas: fichasConservadas,
+          },
+        });
+
+        const anterior = await tx.socio.findUnique({
+          where: { id: traspaso.socio_anterior_id },
+          select: { codigo_socio: true, nombre: true, apellido: true },
+        });
+        return { traspaso, d, anterior, fichasConservadas };
+      },
+      { timeout: 30_000 }
+    );
+
+    logger.info(`Traspaso ${resultado.traspaso.id} de funeraria revertido (acuerdo ${resultado.traspaso.acuerdo_funeraria_id})`);
+    res.json({
+      success: true,
+      data: {
+        numero_acuerdo: resultado.d.acuerdo.numero_acuerdo,
+        titular: resultado.anterior,
+        fichas_conservadas: resultado.fichasConservadas,
+      },
+    });
+  } catch (error) {
+    if (!responderErrorTraspaso(res, error, 'Ocurrió un error al revertir el traspaso. No se cambió nada; intenta de nuevo.')) {
+      logger.error('Error al revertir traspaso de funeraria:', error);
     }
   }
 };
