@@ -85,18 +85,25 @@ export const ajustarGarantias = async (
 ): Promise<void> => {
   const prestamo = await tx.prestamo.findUniqueOrThrow({
     where: { id: prestamoId },
-    include: { fiadores: { where: { estado: 'activo' }, orderBy: [{ orden: 'asc' }, { id: 'asc' }] } },
+    include: {
+      fiadores: { where: { estado: 'activo' }, orderBy: [{ orden: 'asc' }, { id: 'asc' }] },
+      tipo_prestamo: { select: { respaldo_divisas: true } },
+    },
   });
+  const divisas = prestamo.tipo_prestamo.respaldo_divisas;
   const saldado = prestamo.estado === 'saldado';
   const propia = Number(prestamo.garantia_propia_usd);
-  const necesaria = saldado ? 0 : Math.max(0, redondear(Number(prestamo.saldo_capital_usd) - propia));
+  // El ahorro que puso como inicial queda bloqueado y también respalda la
+  // deuda (03/12): el crédito es por el monto completo
+  const respaldoPropio = propia + Number(prestamo.inicial_ahorro_usd);
+  const necesaria = saldado ? 0 : Math.max(0, redondear(Number(prestamo.saldo_capital_usd) - respaldoPropio));
   let sobra = redondear(prestamo.fiadores.reduce((a, f) => a + Number(f.monto_bloqueado_usd), 0) - necesaria);
 
   for (const fiador of prestamo.fiadores) {
     if (sobra <= 0) break;
     const bloqueado = Number(fiador.monto_bloqueado_usd);
     const liberar = Math.min(bloqueado, sobra);
-    await desbloquearAhorro(tx, fiador.socio_id, liberar, tasa);
+    await desbloquearAhorro(tx, fiador.socio_id, liberar, tasa, divisas);
     const resto = redondear(bloqueado - liberar);
     await tx.fiador.update({
       where: { id: fiador.id },
@@ -111,7 +118,7 @@ export const ajustarGarantias = async (
 
   if (saldado && !prestamo.garantias_liberadas) {
     const propioBloqueado = redondear(propia + Number(prestamo.inicial_ahorro_usd));
-    await desbloquearAhorro(tx, prestamo.socio_id, propioBloqueado, tasa);
+    await desbloquearAhorro(tx, prestamo.socio_id, propioBloqueado, tasa, divisas);
     await tx.prestamo.update({ where: { id: prestamoId }, data: { garantias_liberadas: true } });
   }
 };

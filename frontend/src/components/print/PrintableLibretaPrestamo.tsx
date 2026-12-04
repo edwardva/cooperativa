@@ -108,7 +108,9 @@ const numeroCorto = (numero: string): string =>
 /** Las filas de la libreta: la entrega y despues cada abono vigente */
 export const renglonesLibretaPrestamo = (p: PrestamoDetalle): Renglon[] => {
   const numero = numeroCorto(p.numero_prestamo)
-  const financiadoUsd = redondear(n(p.monto_original_usd) - n(p.inicial_usd))
+  // Lo que se financió, como lo da el sistema (03/12): la inicial pagada con
+  // ahorro no se descuenta, así que no siempre es el monto menos la inicial
+  const financiadoUsd = redondear(p.resumen.monto_deudor_usd ?? n(p.monto_original_usd) - n(p.inicial_usd))
   const financiadoBs = redondear(financiadoUsd * n(p.tasa_cambio_inicial))
 
   const renglones: Renglon[] = [

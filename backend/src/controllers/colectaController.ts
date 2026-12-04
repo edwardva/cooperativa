@@ -51,7 +51,7 @@ import {
   ajustarGarantias,
   sincronizarCuotas,
 } from '../services/abonosPrestamoService';
-import { ponerInteresAlDia } from '../services/interesPrestamoService';
+import { ponerInteresAlDia, saldosAlDia } from '../services/interesPrestamoService';
 import { idsSociosPorTexto } from '../services/busquedaSociosService';
 import { hoyDia, textoDia } from '../utils/fechaDia';
 import { nombreEnMayusculas } from '../utils/reportes';
@@ -614,11 +614,22 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
       // DOS monedas a la vez, y la moneda de otorgamiento aparte de la
       // categoria. Se replica, porque el personal cuadra con ambas cifras.
       const prestamos = (prestamosPorSocio.get(socio.id) ?? []).map((p) => {
-        const saldoUsd = redondear(
-          Number(p.saldo_capital_usd) + Number(p.saldo_interes_usd) + Number(p.saldo_mora_usd)
-        );
+        // El interés corre por día sobre el saldo: se muestra el de hoy, no el
+        // guardado la última vez que abonó (03/12). Es el mismo que se aplica
+        // al cobrar, porque el cobro lo pone al día antes de repartir.
+        const alDia = saldosAlDia(p);
+        const interesHoy = alDia.saldo_interes_usd;
+        const saldoUsd = redondear(Number(p.saldo_capital_usd) + interesHoy + Number(p.saldo_mora_usd));
         const saldoBs = redondear(
-          Number(p.saldo_capital_bs) + Number(p.saldo_interes_bs) + Number(p.saldo_mora_bs)
+          Number(p.saldo_capital_bs) +
+            Number(p.saldo_interes_bs) +
+            alDia.interes_nuevo_usd * Number(p.tasa_cambio_inicial) +
+            Number(p.saldo_mora_bs)
+        );
+        // La cuota a pagar hoy: su capital más el interés corrido y la mora. El
+        // socio puede abonar otro monto: lo que pase de esto va al capital.
+        const cuotaHoy = redondear(
+          Math.min(Number(p.cuota_semanal_usd), Number(p.saldo_capital_usd)) + interesHoy + Number(p.saldo_mora_usd)
         );
         const abonado = abonosPorPrestamo.get(p.id);
 
@@ -640,7 +651,7 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
           saldo_usd: saldoUsd,
           saldo_bs: saldoBs,
           saldo_capital_usd: Number(p.saldo_capital_usd),
-          saldo_interes_usd: Number(p.saldo_interes_usd),
+          saldo_interes_usd: interesHoy,
           saldo_mora_usd: Number(p.saldo_mora_usd),
 
           fecha_desembolso: p.fecha_desembolso,
@@ -654,7 +665,7 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
           cuota_semanal_bs: Number(p.cuota_semanal_bs),
 
           semanas_sin_pago: null as number | null,
-          monto_sugerido_usd: redondear(Number(p.cuota_semanal_usd) + Number(p.saldo_mora_usd)),
+          monto_sugerido_usd: cuotaHoy,
           monto_semanal_usd: Number(p.cuota_semanal_usd),
           estado: p.estado,
         };

@@ -29,6 +29,12 @@ export interface TipoPrestamo {
   requiere_fiadores: boolean
   /** Moneda de la categoría: en divisas no se paga la inicial en bolívares */
   moneda?: 'BS' | 'USD'
+  /** Sin inicial: lo cubre entero el ahorro (gastos médicos, divisas, efectivo) */
+  sin_inicial?: boolean
+  /** Préstamo en divisas: sólo respaldan las cuentas en divisas (03/12) */
+  respaldo_divisas?: boolean
+  /** Línea blanca no lleva fiadores: para eso da la inicial (03/12) */
+  permite_fiadores?: boolean
   estado: boolean
 }
 
@@ -50,6 +56,11 @@ export interface CuotaPlan {
 /** Condiciones del monto segun la tabla de la cooperativa */
 export interface Simulacion {
   tipo_prestamo: { id: number; codigo: string; nombre: string; moneda?: 'BS' | 'USD' }
+  /** Sin inicial: el ahorro respalda el 100% */
+  sin_inicial?: boolean
+  /** Sólo respaldan las cuentas en divisas */
+  respaldo_divisas?: boolean
+  permite_fiadores?: boolean
   monto_usd: number
   cuotas: number
   dias_por_cuota: number
@@ -64,6 +75,11 @@ export interface Simulacion {
   requiere_fiadores: boolean
   /** Lo que se paga en cuotas: el monto menos la inicial */
   saldo_deudor_usd?: number
+  /** Interés del mes sobre el saldo deudor y el del día (el del mes entre 30) */
+  interes_mensual_usd?: number
+  interes_diario_usd?: number
+  /** Interés de la primera cuota: 21 veces el diario */
+  interes_primera_cuota_usd?: number
   total_interes_estimado_usd: number
   total_a_pagar_estimado_usd: number
   plan: CuotaPlan[]
@@ -137,7 +153,14 @@ export interface Prestamo {
   fecha_desembolso: string
   fecha_vencimiento: string
   socio: SocioResumen
-  tipo_prestamo: { codigo: string; nombre: string; moneda?: 'BS' | 'USD' }
+  tipo_prestamo: {
+    codigo: string
+    nombre: string
+    moneda?: 'BS' | 'USD'
+    sin_inicial?: boolean
+    respaldo_divisas?: boolean
+    permite_fiadores?: boolean
+  }
   _count?: { abonos: number; fiadores: number }
 }
 
@@ -182,8 +205,24 @@ export interface PrestamoDetalle extends Prestamo {
     cuotas_pagadas: number
     cuotas_vencidas: number
     total_abonado_usd: number
+    /** Lo que se financió: va en la fila de entrega de la libreta y en el pagaré */
+    monto_deudor_usd?: number
     deuda_total_usd: number
     avance_porcentaje: number
+    /** Lo que corre hoy sobre el saldo: el interés del mes entre 30 */
+    interes_mensual_usd?: number
+    interes_diario_usd?: number
+    /** Próxima cuota con el interés a su fecha de vencimiento */
+    proxima_cuota?: {
+      numero: number
+      fecha_vencimiento: string
+      capital_usd: number
+      interes_usd: number
+      mora_usd: number
+      total_usd: number
+      /** Si se paga hoy */
+      total_hoy_usd: number
+    }
   }
 }
 
@@ -263,6 +302,10 @@ export const simular = async (params: {
   tipo_prestamo_id: number
   monto_usd: number
   fecha_desembolso?: string
+  /** Cómo se paga la inicial: lo de su bolsillo se descuenta, lo de ahorro no */
+  inicial_ahorro_usd?: number
+  inicial_efectivo_usd?: number
+  inicial_efectivo_bs?: number
 }): Promise<Respuesta<Simulacion>> => {
   const response = await apiClient.get('/prestamos/simular', { params })
   return response.data
@@ -355,13 +398,17 @@ export interface FichaFiador {
     saldo_bs: number
     bloqueado_usd: number
     disponible_usd: number
+    /** En un préstamo en divisas, las cuentas en bolívares no respaldan */
+    cuenta_para_respaldo?: boolean
   }>
   totales: { saldo_usd: number; bloqueado_usd: number; disponible_usd: number }
   respalda_a: Array<{ numero_prestamo: string; estado: string; deudor: string; garantizado_usd: number; bloqueado_usd: number }>
   prestamos_propios: Array<{ numero_prestamo: string; tipo: string; estado: string; saldo_capital_usd: number }>
 }
 
-export const obtenerFichaFiador = async (socioId: number) => {
-  const response = await apiClient.get(`/prestamos/fiador/${socioId}`)
+export const obtenerFichaFiador = async (socioId: number, soloDivisas = false) => {
+  const response = await apiClient.get(`/prestamos/fiador/${socioId}`, {
+    params: soloDivisas ? { solo_divisas: 1 } : undefined,
+  })
   return response.data as { success: boolean; data: FichaFiador }
 }

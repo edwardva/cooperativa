@@ -56,9 +56,19 @@ const redondear = (valor: number): number => Math.round(valor * 100) / 100;
 export const diasEntre = (desde: Date, hasta: Date): number =>
   Math.floor((hasta.getTime() - desde.getTime()) / DIA_MS);
 
-/** El tramo que le toca a un monto, o null si queda fuera de la tabla */
-export const tramoDelMonto = (montoUsd: number): TramoPrestamo | null =>
-  TABLA_PRESTAMOS.find((t) => montoUsd >= t.desde && montoUsd <= t.hasta) ?? null;
+/**
+ * El tramo que le toca a un monto, o null si queda fuera de la tabla.
+ *
+ * Con `sinMaximo` (tipos sin tope, como gastos médicos: "se presta lo que el
+ * socio necesite", 03/12) un monto por encima del último tramo toma las
+ * condiciones de ese último tramo. El mínimo de la tabla sigue valiendo.
+ */
+export const tramoDelMonto = (montoUsd: number, sinMaximo = false): TramoPrestamo | null => {
+  const tramo = TABLA_PRESTAMOS.find((t) => montoUsd >= t.desde && montoUsd <= t.hasta);
+  if (tramo) return tramo;
+  const mayor = TABLA_PRESTAMOS[TABLA_PRESTAMOS.length - 1]!;
+  return sinMaximo && montoUsd > mayor.hasta ? mayor : null;
+};
 
 export interface CondicionesPrestamo {
   tramo: TramoPrestamo;
@@ -74,18 +84,36 @@ export interface CondicionesPrestamo {
 /**
  * Condiciones de un monto: cuántas cuotas, cuánto de inicial y de cuánto es
  * cada cuota. Las cuotas reparten lo que queda después de la inicial.
+ * `sinMaximo`: tipos sin tope (gastos médicos). `sinInicial`: préstamo en
+ * divisas, que se respalda entero con ahorro y no paga inicial.
  */
-export const condicionesDelMonto = (montoUsd: number): CondicionesPrestamo => {
-  const tramo = tramoDelMonto(montoUsd);
+export const condicionesDelMonto = (
+  montoUsd: number,
+  opciones: { sinMaximo?: boolean; sinInicial?: boolean; inicialEnEfectivoUsd?: number } = {}
+): CondicionesPrestamo => {
+  const { sinMaximo = false, sinInicial = false, inicialEnEfectivoUsd } = opciones;
+  const tramo = tramoDelMonto(montoUsd, sinMaximo);
   if (!tramo) {
     const menor = TABLA_PRESTAMOS[0]!;
     const mayor = TABLA_PRESTAMOS[TABLA_PRESTAMOS.length - 1]!;
-    throw new Error(`El monto $${montoUsd} está fuera de la tabla: va de $${menor.desde} a $${mayor.hasta}`);
+    throw new Error(
+      sinMaximo
+        ? `El monto mínimo es $${menor.desde}`
+        : `El monto $${montoUsd} está fuera de la tabla: va de $${menor.desde} a $${mayor.hasta}`
+    );
   }
-  const inicial = redondear((montoUsd * tramo.inicial_porcentaje) / 100);
-  const financiado = redondear(montoUsd - inicial);
+  // El préstamo en divisas no lleva inicial: el 100% lo respalda el ahorro (03/12)
+  const inicial = sinInicial ? 0 : redondear((montoUsd * tramo.inicial_porcentaje) / 100);
+  // Lo que se debe (03/12): la inicial pagada de su bolsillo se descuenta del
+  // monto; la cubierta con ahorro NO, porque ese ahorro sólo queda bloqueado
+  // y el crédito es por el monto completo. Sin decir cómo se paga, se asume
+  // toda de su bolsillo, que es el ejemplo que confirmó la cooperativa
+  // (1.000 con 500 de inicial son 500 en cuotas).
+  const descontado =
+    inicialEnEfectivoUsd === undefined ? inicial : Math.min(Math.max(inicialEnEfectivoUsd, 0), inicial);
+  const financiado = redondear(montoUsd - descontado);
   return {
-    tramo,
+    tramo: sinInicial ? { ...tramo, inicial_porcentaje: 0 } : tramo,
     cuotas: tramo.cuotas,
     cuota_capital_usd: redondear(financiado / tramo.cuotas),
     inicial_usd: inicial,
@@ -153,6 +181,21 @@ export const interesDelPeriodo = (
 };
 
 /** Interés corrido entre dos fechas sobre el saldo que se debe */
+/**
+ * El interés del mes y el del día sobre un saldo, como lo explica la
+ * cooperativa (03/12): $200 al 1% son $2 al mes, que se dividen siempre entre
+ * 30 aunque el mes tenga 28 o 31 días: $0,0667 por día. Es lo que se muestra
+ * en pantalla; el diario va con 4 decimales porque con 2 no se ve.
+ */
+export const interesMensualYDiario = (
+  saldoUsd: number,
+  tasaMensualPorcentaje: number
+): { mensual_usd: number; diario_usd: number } => {
+  if (saldoUsd <= 0 || tasaMensualPorcentaje <= 0) return { mensual_usd: 0, diario_usd: 0 };
+  const mensual = (saldoUsd * tasaMensualPorcentaje) / 100;
+  return { mensual_usd: redondear(mensual), diario_usd: Math.round((mensual / 30) * 10000) / 10000 };
+};
+
 export const interesAcumulado = (
   saldoUsd: number,
   tasaMensualPorcentaje: number,
