@@ -60,11 +60,31 @@ const conceptoSchema = z.object({
   activo: z.boolean().optional(),
 });
 
-router.post('/conceptos', authorize('fondo', 'update'), async (req: Request, res: Response, next: NextFunction) => {
+/** ¿Ya hay otro concepto del mismo tipo con ese nombre? */
+const exigirNombreLibre = async (tipo: 'ingreso' | 'egreso', nombre: string, salvoId?: number) => {
+  const otro = await prisma.fondoConcepto.findFirst({
+    where: { tipo, nombre: { equals: nombre, mode: 'insensitive' }, ...(salvoId ? { id: { not: salvoId } } : {}) },
+  });
+  if (otro) throw new BadRequestError(`Ya existe el concepto "${otro.nombre}"`);
+};
+
+// Los conceptos y sus porcentajes los maneja sólo el administrador (04/12).
+// El porcentaje de un gasto se escribe siempre: antes, si no se entendía,
+// quedaba en 100 % sin avisar. Cada aporte guarda el porcentaje con el que se
+// calculó, así que cambiarlo después no toca los aportes ya dados.
+router.post('/conceptos', authorize('fondo', 'conceptos'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const d = cuerpo(conceptoSchema, req);
-    const concepto = await prisma.fondoConcepto.create({
-      data: { tipo: d.tipo, nombre: d.nombre, porcentaje: d.tipo === 'egreso' ? (d.porcentaje ?? 100) : null },
+    if (d.tipo === 'egreso' && (d.porcentaje === undefined || d.porcentaje === null)) {
+      throw new BadRequestError('Indique el porcentaje del gasto que cubre el fondo, entre 1 y 100');
+    }
+    await exigirNombreLibre(d.tipo, d.nombre);
+    const concepto = await prisma.$transaction(async (tx) => {
+      const c = await tx.fondoConcepto.create({
+        data: { tipo: d.tipo, nombre: d.nombre, porcentaje: d.tipo === 'egreso' ? d.porcentaje! : null },
+      });
+      await registrarAuditoria(tx, { req, accion: 'CREAR', modulo: 'fondo', registro_id: c.id, despues: c });
+      return c;
     });
     res.status(201).json({ success: true, data: concepto });
   } catch (error) {
@@ -72,12 +92,16 @@ router.post('/conceptos', authorize('fondo', 'update'), async (req: Request, res
   }
 });
 
-router.put('/conceptos/:id', authorize('fondo', 'update'), async (req: Request, res: Response, next: NextFunction) => {
+router.put('/conceptos/:id', authorize('fondo', 'conceptos'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = Number(req.params.id);
     const d = cuerpo(conceptoSchema.omit({ tipo: true }).partial(), req);
     const previo = await prisma.fondoConcepto.findUnique({ where: { id } });
     if (!previo) throw new NotFoundError('Concepto no encontrado');
+    if (d.nombre !== undefined) await exigirNombreLibre(previo.tipo, d.nombre, id);
+    if (previo.tipo === 'egreso' && d.porcentaje === null) {
+      throw new BadRequestError('Un gasto tiene que tener su porcentaje, entre 1 y 100');
+    }
     const concepto = await prisma.$transaction(async (tx) => {
       const c = await tx.fondoConcepto.update({
         where: { id },
