@@ -171,7 +171,7 @@ export default function DashboardPage() {
             </div>
             <div>
               <h1 className="text-4xl font-semibold tracking-tight text-neutral-900">
-                ¡Bienvenido, {user.nombre}!
+                ¡Hola, {user.nombre}!
               </h1>
               <p className="mt-3 max-w-xl text-base leading-7 text-neutral-600">
                 Aquí tienes el resumen de hoy para la Cooperativa el Triunfo, con una interfaz más clara y liviana para lectura rápida.
