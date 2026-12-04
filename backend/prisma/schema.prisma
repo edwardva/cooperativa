@@ -92,6 +92,11 @@ model Socio {
   /// feria, que es un expediente en socios_trabajadores). Lo marca la oficina;
   /// el Fondo de Trabajadores lo usa para saber a quién le corresponde.
   es_trabajador_triunfo Boolean     @default(false)
+  /// Aval de retiro (04/12): las prestaciones que el trabajador del Triunfo va
+  /// acumulando. Lo maneja contabilidad; la oficina lo carga a mano cada tanto.
+  /// Respalda préstamos de divisas, efectivo y línea blanca.
+  aval_retiro_usd            Decimal   @default(0) @db.Decimal(12, 2)
+  aval_retiro_actualizado_at DateTime?
   ubicacion_id          Int?
   // Identidad de la persona (fase 2). Nulo hasta correr prisma/backfill-personas.ts
   persona_id            Int?
@@ -800,6 +805,11 @@ model TipoPrestamo {
   respaldo_divisas     Boolean  @default(false)
   // Linea blanca no lleva fiadores (03/12): para eso da la inicial
   permite_fiadores     Boolean  @default(true)
+  // El aval de retiro del trabajador respalda divisas, efectivo y linea blanca (04/12)
+  admite_aval_retiro   Boolean  @default(false)
+  // Gastos medicos y medicamentos: al socio trabajador se le da directo, sin
+  // fianza ni reunion; al que no es trabajador, como siempre (04/12)
+  trabajador_sin_fianza Boolean @default(false)
   // Moneda en que se otorga esta categoria. En el sistema actual es una
   // propiedad del TIPO ("linea blanca" se da en divisas, "efectivo" en
   // bolivares), lo que resuelve la duda de la reunion: divisa no es una
@@ -844,6 +854,9 @@ model Prestamo {
   inicial_efectivo_bs  Decimal @default(0) @db.Decimal(14, 2)
   /// Ahorro propio bloqueado como garantía de este préstamo (aparte de la inicial)
   garantia_propia_usd  Decimal @default(0) @db.Decimal(12, 2)
+  /// Aval de retiro que lo respalda (04/12). Se bloquea sólo a título
+  /// informativo: lo que sigue bloqueado es lo que falte pagar, hasta este monto
+  aval_retiro_usd      Decimal @default(0) @db.Decimal(12, 2)
   /// Al saldar se devuelve el ahorro propio una sola vez
   garantias_liberadas  Boolean @default(false)
 

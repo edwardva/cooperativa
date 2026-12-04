@@ -47,12 +47,31 @@ const texto = (v: unknown): string | null => {
   return t ? t : null;
 };
 
+// La misma cédula se consulta al salir del campo y otra vez al guardar (04/12):
+// se recuerda el resultado para no gastar el cupo de 75 por hora. Lo que no
+// aparece se recuerda menos tiempo, por si fue una falla del servicio.
+const RECUERDO_ENCONTRADA_MS = 24 * 60 * 60 * 1000;
+const RECUERDO_NO_ENCONTRADA_MS = 10 * 60 * 1000;
+const recordadas = new Map<string, { datos: DatosCne | null; hasta: number }>();
+
 /**
  * Consulta una cédula. Devuelve null si no aparece, si el servicio no responde
  * o si no está configurado.
  */
 export async function consultarCne(nacionalidad: 'V' | 'E', cedula: string): Promise<DatosCne | null> {
   if (!cneConfigurado()) return null;
+  const clave = `${nacionalidad}${cedula}`;
+  const recordada = recordadas.get(clave);
+  if (recordada && recordada.hasta > Date.now()) return recordada.datos;
+  const datos = await consultarCneSinRecordar(nacionalidad, cedula);
+  recordadas.set(clave, {
+    datos,
+    hasta: Date.now() + (datos ? RECUERDO_ENCONTRADA_MS : RECUERDO_NO_ENCONTRADA_MS),
+  });
+  return datos;
+}
+
+async function consultarCneSinRecordar(nacionalidad: 'V' | 'E', cedula: string): Promise<DatosCne | null> {
 
   const url = new URL(URL_API);
   url.searchParams.set('app_id', process.env.CEDULA_API_APP_ID!);

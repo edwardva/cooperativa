@@ -31,6 +31,9 @@ export interface Socio {
   es_delegado: boolean
   /** Empleado de la cooperativa El Triunfo (no el trabajador de feria) */
   es_trabajador_triunfo?: boolean
+  /** Aval de retiro: prestaciones acumuladas que carga la oficina (04/12) */
+  aval_retiro_usd?: string | number
+  aval_retiro_actualizado_at?: string | null
   ubicacion_id: number | null
   autorizado_nombre: string | null
   autorizado_cedula: string | null
@@ -64,6 +67,23 @@ export interface SocioFormData {
   es_trabajador_triunfo: boolean
   notas: string
   foto?: string // Base64 de la foto
+  /** Sólo al editar a un trabajador del Triunfo */
+  aval_retiro_usd?: number
+}
+
+/** Aval de retiro del trabajador: acumulado, bloqueado y disponible (04/12) */
+export interface AvalRetiro {
+  es_trabajador: boolean
+  acumulado_usd: number
+  bloqueado_usd: number
+  disponible_usd: number
+  actualizado_at: string | null
+  prestamos: Array<{ id: number; numero_prestamo: string; tipo: string; aval_usd: number; bloqueado_usd: number }>
+}
+
+export const obtenerAvalRetiro = async (socioId: number) => {
+  const response = await apiClient.get(`/socios/${socioId}/aval-retiro`)
+  return response.data as { success: boolean; data: AvalRetiro }
 }
 
 export interface RetiroSocioData {

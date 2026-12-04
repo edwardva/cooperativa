@@ -46,6 +46,7 @@ export const PrintablePagarePrestamo = ({ prestamo, vistaPrevia = false, onCerra
   const monto = Number(prestamo.monto_original_usd)
   const inicial = Number(prestamo.inicial_usd ?? 0)
   const inicialAhorro = Number(prestamo.inicial_ahorro_usd ?? 0)
+  const aval = Number(prestamo.aval_retiro_usd ?? 0)
   const deudor = prestamo.resumen.monto_deudor_usd ?? monto - inicial
   const cuotas = prestamo.cantidad_cuotas ?? prestamo.plan_pagos.length
   const dias = prestamo.dias_por_cuota ?? 21
@@ -127,6 +128,12 @@ export const PrintablePagarePrestamo = ({ prestamo, vistaPrevia = false, onCerra
               <th>Monto deudor (en cuotas)</th>
               <td className="font-semibold">{usd(deudor)}</td>
             </tr>
+            {aval > 0 && (
+              <tr>
+                <th>Aval de retiro</th>
+                <td colSpan={3}>{usd(aval)} de sus prestaciones respaldan este préstamo</td>
+              </tr>
+            )}
             {observacion && (
               <tr>
                 <th>Observación</th>

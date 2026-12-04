@@ -49,7 +49,7 @@ import type {
   Simulacion,
   TipoPrestamo,
 } from '../services/prestamosService'
-import type { Socio } from '../services/sociosService'
+import type { Socio, AvalRetiro as AvalRetiroSocio } from '../services/sociosService'
 import { getErrorMessage } from '../services/api'
 import { formatearFecha } from '../utils/formatters'
 import { usePermissions } from '../store/authStore'
@@ -126,6 +126,9 @@ export default function PrestamosPage() {
   const [inicialBs, setInicialBs] = useState('')
   // La inicial de su bolsillo en dólares: se descuenta del préstamo (03/12)
   const [inicialEfectivo, setInicialEfectivo] = useState('')
+  // Aval de retiro del trabajador que respalda el préstamo (04/12)
+  const [avalUsado, setAvalUsado] = useState('')
+  const [avalSocio, setAvalSocio] = useState<AvalRetiroSocio | null>(null)
   const [simulacion, setSimulacion] = useState<Simulacion | null>(null)
   // Con lo que cada fiador tenía bloqueado y disponible al agregarlo (03/12)
   const [fiadores, setFiadores] = useState<
@@ -295,6 +298,8 @@ export default function PrestamosPage() {
     setInicialAhorro('')
     setInicialBs('')
     setInicialEfectivo('')
+    setAvalUsado('')
+    setAvalSocio(null)
     setFiadores([])
     setErrorForm('')
     setModalNuevo(true)
@@ -334,8 +339,9 @@ export default function PrestamosPage() {
         inicial_ahorro_usd: sinInicial ? 0 : parseFloat(inicialAhorro) || 0,
         inicial_efectivo_usd: sinInicial ? 0 : parseFloat(inicialEfectivo) || 0,
         inicial_efectivo_bs: sinInicial || tipoElegido?.moneda === 'USD' ? 0 : parseFloat(inicialBs) || 0,
-        // Línea blanca no lleva fiadores
-        ...(tipoElegido?.permite_fiadores === false ? { fiadores: [] } : {}),
+        aval_retiro_usd: usaAval ? parseFloat(avalUsado) || 0 : 0,
+        // Línea blanca no lleva fiadores, ni el trabajador en gastos médicos
+        ...(tipoElegido?.permite_fiadores === false || directoTrabajador ? { fiadores: [] } : {}),
       })
       if (!r.success) throw new Error('No fue posible otorgar el prestamo')
       setModalNuevo(false)
@@ -485,9 +491,27 @@ export default function PrestamosPage() {
   const enDivisas = !!tipoElegido?.respaldo_divisas
   // Gastos médicos, divisas y efectivo no llevan inicial: los cubre el ahorro
   const sinInicial = !!tipoElegido?.sin_inicial
+  // Gastos médicos y medicamentos (04/12): al trabajador del Triunfo, directo y sin fianza
+  const directoTrabajador = !!tipoElegido?.trabajador_sin_fianza && !!socioElegido?.es_trabajador_triunfo
+  // Aval de retiro (04/12): trabajador, en divisas, efectivo y línea blanca
+  const usaAval = !!tipoElegido?.admite_aval_retiro && !!socioElegido?.es_trabajador_triunfo
   useEffect(() => {
-    if (tipoElegido?.permite_fiadores === false) setFiadores([])
-  }, [tipoElegido?.permite_fiadores])
+    if (tipoElegido?.permite_fiadores === false || directoTrabajador) setFiadores([])
+  }, [tipoElegido?.permite_fiadores, directoTrabajador])
+  useEffect(() => {
+    setAvalSocio(null)
+    if (!socioElegido?.es_trabajador_triunfo) return
+    let vigente = true
+    sociosService
+      .obtenerAvalRetiro(socioElegido.id)
+      .then((r) => {
+        if (vigente) setAvalSocio(r.data)
+      })
+      .catch(() => undefined)
+    return () => {
+      vigente = false
+    }
+  }, [socioElegido?.id, socioElegido?.es_trabajador_triunfo])
 
   return (
     <div className="space-y-5">
@@ -901,6 +925,7 @@ export default function PrestamosPage() {
                     </li>
                     <li>
                       <span className="font-medium">De su bolsillo:</span> se descuenta del préstamo y debe menos.
+                      Puede poner más que la inicial: el préstamo queda por lo que falte.
                     </li>
                   </ul>
                   <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -932,10 +957,51 @@ export default function PrestamosPage() {
                 </div>
               )}
 
+              {/* Aval de retiro del trabajador (04/12): respalda sin fianza */}
+              {simulacion && usaAval && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-amber-900">Aval de retiro</p>
+                  <p className="mt-1 text-xs text-neutral-700">
+                    Disponible: <span className="font-semibold">${money(avalSocio?.disponible_usd ?? 0)}</span>
+                    {avalSocio && avalSocio.bloqueado_usd > 0 &&
+                      ` (de $${money(avalSocio.acumulado_usd)}; $${money(avalSocio.bloqueado_usd)} ya respaldan otros préstamos)`}
+                    . Lo que se use respalda el préstamo como el ahorro y por esa parte no hace falta fianza. Queda
+                    bloqueado a la vista: el dinero lo maneja contabilidad.
+                  </p>
+                  {(avalSocio?.disponible_usd ?? 0) > 0 ? (
+                    <div className="mt-2 flex flex-wrap items-end gap-2">
+                      <label className={labelClass}>
+                        <span className="mb-1.5 block">Usar del aval (USD)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={avalUsado}
+                          onChange={(e) => setAvalUsado(e.target.value)}
+                          className={`${controlClass} max-w-[12rem]`}
+                        />
+                      </label>
+                      <Button
+                        variant="outline"
+                        onClick={() => setAvalUsado(String(Math.min(avalSocio?.disponible_usd ?? 0, simulacion.monto_usd)))}
+                      >
+                        Usar lo disponible
+                      </Button>
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-xs text-neutral-600">
+                      No tiene aval disponible: se carga al editar al socio, con lo que informa contabilidad.
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Fiadores: línea blanca no lleva, la respalda la inicial (03/12) */}
-              {tipoElegido?.permite_fiadores === false ? (
+              {tipoElegido?.permite_fiadores === false || directoTrabajador ? (
                 <p className="rounded-lg bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
-                  {tipoElegido.nombre} no lleva fiadores: lo respalda la inicial.
+                  {directoTrabajador
+                    ? `${tipoElegido?.nombre}: al trabajador del Triunfo se le da directo, sin fianza.`
+                    : `${tipoElegido?.nombre} no lleva fiadores: lo respalda la inicial.`}
                 </p>
               ) : (
               <div>
@@ -1166,6 +1232,13 @@ export default function PrestamosPage() {
                     </div>
                   ))}
                 </div>
+                {Number(detalle.aval_retiro_usd ?? 0) > 0 && (
+                  <p className="-mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    Lo respalda el aval de retiro del trabajador:{' '}
+                    <span className="font-semibold">${money(detalle.aval_retiro_usd ?? 0)}</span>, bloqueado a la vista
+                    mientras se deba.
+                  </p>
+                )}
                 {detalle.resumen.interes_diario_usd != null && (
                   <p className="-mt-2 text-xs text-neutral-600">
                     Interes que corre hoy: {Number(detalle.tasa_interes_mensual ?? 0)}% mensual sobre $

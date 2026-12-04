@@ -30,6 +30,7 @@ import type { BeneficiarioFondo } from '../services/fondoService'
 import { formatearFecha, normalizarFechaParaInput } from '../utils/formatters'
 import { validarCedula } from '../utils/cedula'
 import { DistintivoTrabajadorTriunfo } from '../components/socios/DistintivoTrabajadorTriunfo'
+import { AvalRetiro } from '../components/socios/AvalRetiro'
 import { nombreUbicacion } from '../utils/ubicacion'
 import { valorEnMayusculas } from '../utils/mayusculas'
 import { getErrorCode, getErrorMessage } from '../services/api'
@@ -69,6 +70,7 @@ interface Socio {
   es_delegado: boolean
   /** Empleado de la cooperativa El Triunfo (no el trabajador de feria) */
   es_trabajador_triunfo?: boolean
+  aval_retiro_usd?: string | number
   ubicacion_id: number | null
   autorizado_nombre: string | null
   autorizado_cedula: string | null
@@ -108,6 +110,8 @@ interface SocioFormData {
   es_trabajador_triunfo: boolean
   notas: string
   foto?: string // Base64 de la foto
+  /** Aval de retiro en USD: sólo trabajadores del Triunfo, al editar (04/12) */
+  aval_retiro_usd: string
 }
 
 /** Beneficiarios de un servicio (funeraria o salud), clasificados por estado del acuerdo */
@@ -222,6 +226,7 @@ const emptyForm = (): SocioFormData => ({
   es_delegado: false,
   es_trabajador_triunfo: false,
   notas: '',
+  aval_retiro_usd: '',
 })
 
 /** "Ahorrista 00123 (activo) · Trabajador T-000004 (activo, F01)" */
@@ -367,6 +372,9 @@ export const SociosPage = () => {
   // Resultado de la consulta al CNE al salir del campo cedula (solo en altas)
   const [avisoCne, setAvisoCne] = useState<{ encontrado: boolean; texto: string } | null>(null)
   const [consultandoCne, setConsultandoCne] = useState(false)
+  // Nombres y apellidos que dio el CNE para la cédula escrita: no se pueden
+  // cambiar a mano (04/12). Al cambiar la cédula se sueltan y se vuelve a consultar.
+  const [nombresCne, setNombresCne] = useState<{ cedula: string; nombre: string; apellido: string } | null>(null)
   // Lo que se lleno solo (CNE o ficha de la persona) y con que cedula. Si el
   // operador corrige la cedula, eso se borra y se vuelve a consultar: antes se
   // quedaban los nombres de la primera cedula (observacion del 07/11). Lo que
@@ -624,6 +632,7 @@ export const SociosPage = () => {
 
   const abrirModalNuevo = (cedula = '') => {
     autollenado.current = { cedula: '', campos: {} }
+    setNombresCne(null)
     setModoEdicion(false)
     setSocioSeleccionado(null)
     setFormData({ ...emptyForm(), cedula })
@@ -638,6 +647,8 @@ export const SociosPage = () => {
 
   const abrirModalEditar = (socio: Socio) => {
     setModoEdicion(true)
+    setNombresCne(null)
+    setAvisoCne(null)
     setSocioSeleccionado(socio)
     setFormData({
       codigo_socio: socio.codigo_socio,
@@ -655,6 +666,7 @@ export const SociosPage = () => {
       autorizado_cedula: socio.autorizado_cedula ?? '',
       es_delegado: socio.es_delegado ?? false,
       es_trabajador_triunfo: socio.es_trabajador_triunfo ?? false,
+      aval_retiro_usd: Number(socio.aval_retiro_usd ?? 0) > 0 ? String(Number(socio.aval_retiro_usd)) : '',
       // Solo la observacion; las lineas del sistema se reponen al guardar
       notas: notasDeOficina(socio.notas),
       foto: socio.foto ?? undefined,
@@ -770,8 +782,9 @@ export const SociosPage = () => {
   }
 
   /**
-   * Llena con datos de la cedula consultada. Pisa lo vacio y lo que se habia
-   * llenado solo con otra cedula; nunca lo que escribio el operador.
+   * Llena con datos de la cedula consultada: los de la persona ya registrada o
+   * los del CNE. Pisan lo que hubiera (04/12): si el formulario ya estaba lleno
+   * y se cambia la cedula, tienen que quedar los datos del socio correcto.
    */
   const autollenar = (cedula: string, valores: Partial<Record<CampoAutollenado, string>>) => {
     setFormData((prev) => {
@@ -782,10 +795,8 @@ export const SociosPage = () => {
       const siguiente = { ...prev }
       for (const [campo, valor] of Object.entries(valores) as [CampoAutollenado, string][]) {
         if (!valor) continue
-        if (!prev[campo] || prev[campo] === previo[campo]) {
-          siguiente[campo] = valor
-          campos[campo] = valor
-        }
+        siguiente[campo] = valor
+        campos[campo] = valor
       }
       autollenado.current = { cedula, campos }
       return siguiente
@@ -796,6 +807,7 @@ export const SociosPage = () => {
   const cambiarCedula = (valor: string) => {
     const { campos } = autollenado.current
     autollenado.current = { cedula: '', campos: {} }
+    setNombresCne(null)
     setFormData((prev) => {
       const siguiente = { ...prev, cedula: valor }
       for (const [campo, puesto] of Object.entries(campos) as [CampoAutollenado, string][]) {
@@ -811,7 +823,13 @@ export const SociosPage = () => {
    * permiso de personas (403) el formulario sigue funcionando como antes.
    */
   const consultarCedula = async (cedula = formData.cedula) => {
-    if (modoEdicion) return
+    // Al editar (04/12): con otra cedula se traen sus nombres del CNE, para que
+    // no quede una cedula con los nombres de otra persona
+    if (modoEdicion) {
+      const revision = validarCedula(cedula)
+      if (revision.valida && cedula !== socioSeleccionado?.cedula) void consultarCne(revision.cedula)
+      return
+    }
     const revision = validarCedula(cedula)
     if (!revision.valida) {
       setIdentificacion(null)
@@ -856,9 +874,10 @@ export const SociosPage = () => {
         return
       }
       autollenar(cedula, { nombre: datos.nombres, apellido: datos.apellidos })
+      setNombresCne({ cedula, nombre: datos.nombres, apellido: datos.apellidos })
       setAvisoCne({
         encontrado: true,
-        texto: `Datos del CNE: ${datos.nombres} ${datos.apellidos}${datos.estado ? ` · ${datos.estado}` : ''}. Revíselos antes de guardar.`,
+        texto: `Datos del CNE: ${datos.nombres} ${datos.apellidos}${datos.estado ? ` · ${datos.estado}` : ''}. Nombres y apellidos no se pueden cambiar.`,
       })
     } catch {
       // Sin aviso: el alta sigue a mano
@@ -976,8 +995,13 @@ export const SociosPage = () => {
 
     try {
       // Se envia normalizada para que "V-12.345.678" y "12345678" no convivan
+      const { aval_retiro_usd: avalEscrito, ...resto } = formData
       const datos = {
-        ...formData,
+        ...resto,
+        // El aval de retiro se manda sólo al editar a un trabajador del Triunfo
+        ...(modoEdicion && formData.es_trabajador_triunfo
+          ? { aval_retiro_usd: parseFloat(avalEscrito) || 0 }
+          : {}),
         cedula: validarCedula(formData.cedula).cedula,
         notas:
           modoEdicion && socioSeleccionado
@@ -1666,21 +1690,26 @@ export const SociosPage = () => {
                     />
                   </label>
 
+                  {/* Los del CNE no se cambian a mano (04/12) */}
                   <label className={labelClass}>
-                    <span>Nombres *</span>
+                    <span>Nombres *{nombresCne && <span className="ml-1 text-xs font-normal text-emerald-700">(CNE)</span>}</span>
                     <input
                       value={formData.nombre}
+                      readOnly={!!nombresCne}
+                      title={nombresCne ? 'Viene del CNE: no se puede cambiar' : undefined}
                       onChange={(e) => actualizarCampo('nombre', valorEnMayusculas(e))}
-                      className={controlClass}
+                      className={`${controlClass} ${nombresCne ? 'cursor-not-allowed bg-neutral-100 text-neutral-700' : ''}`}
                     />
                   </label>
 
                   <label className={labelClass}>
-                    <span>Apellidos *</span>
+                    <span>Apellidos *{nombresCne && <span className="ml-1 text-xs font-normal text-emerald-700">(CNE)</span>}</span>
                     <input
                       value={formData.apellido}
+                      readOnly={!!nombresCne}
+                      title={nombresCne ? 'Viene del CNE: no se puede cambiar' : undefined}
                       onChange={(e) => actualizarCampo('apellido', valorEnMayusculas(e))}
-                      className={controlClass}
+                      className={`${controlClass} ${nombresCne ? 'cursor-not-allowed bg-neutral-100 text-neutral-700' : ''}`}
                     />
                   </label>
 
@@ -1746,7 +1775,7 @@ export const SociosPage = () => {
                   </label>
                   </div>
 
-                  {!modoEdicion && (consultandoCne || avisoCne) && (
+                  {(consultandoCne || avisoCne) && (
                     <p
                       className={`rounded-lg border px-3 py-2 text-sm ${
                         consultandoCne
@@ -1888,6 +1917,24 @@ export const SociosPage = () => {
                       })}
                     </div>
                   </div>
+                  {/* Aval de retiro: lo que informa contabilidad (04/12) */}
+                  {modoEdicion && formData.es_trabajador_triunfo && (
+                    <label className="mt-3 block text-sm font-medium text-neutral-700">
+                      <span className="mb-1 block">Aval de retiro acumulado (USD)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={formData.aval_retiro_usd}
+                        onChange={(e) => actualizarCampo('aval_retiro_usd', e.target.value)}
+                        placeholder="Lo que informa contabilidad"
+                        className={`${controlClass} max-w-xs`}
+                      />
+                      <span className="mt-1 block text-xs font-normal text-neutral-600">
+                        Sus prestaciones acumuladas. Respaldan préstamos de divisas, efectivo y línea blanca sin fianza.
+                      </span>
+                    </label>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -2196,6 +2243,11 @@ export const SociosPage = () => {
                       )}
                     </dd>
                   </div>
+                  {socioDetalle.es_trabajador_triunfo && (
+                    <div className="sm:col-span-2">
+                      <AvalRetiro socioId={socioDetalle.id} version={socioDetalle.aval_retiro_usd} />
+                    </div>
+                  )}
                 </dl>
               </div>
 

@@ -109,13 +109,25 @@ export const condicionesDelMonto = (
   // y el crédito es por el monto completo. Sin decir cómo se paga, se asume
   // toda de su bolsillo, que es el ejemplo que confirmó la cooperativa
   // (1.000 con 500 de inicial son 500 en cuotas).
+  //
+  // De su bolsillo puede poner MÁS que la inicial (04/12): con 150 y 30 de
+  // inicial, si paga 50 el préstamo queda en 100. Entonces "el préstamo es por
+  // 100" y las cuotas salen de la tabla para lo que queda debiendo; la inicial
+  // se sigue calculando sobre el monto pedido.
   const descontado =
-    inicialEnEfectivoUsd === undefined ? inicial : Math.min(Math.max(inicialEnEfectivoUsd, 0), inicial);
+    inicialEnEfectivoUsd === undefined ? inicial : Math.min(Math.max(inicialEnEfectivoUsd, 0), montoUsd);
   const financiado = redondear(montoUsd - descontado);
+  if (financiado <= 0) {
+    throw new Error(`Paga de su bolsillo los $${montoUsd} completos: no hace falta préstamo`);
+  }
+  // Las cuotas, por lo que queda debiendo cuando puso más que la inicial. Si
+  // queda por debajo de la tabla, el primer tramo.
+  const tramoCuotas =
+    descontado > inicial ? (tramoDelMonto(financiado, sinMaximo) ?? TABLA_PRESTAMOS[0]!) : tramo;
   return {
     tramo: sinInicial ? { ...tramo, inicial_porcentaje: 0 } : tramo,
-    cuotas: tramo.cuotas,
-    cuota_capital_usd: redondear(financiado / tramo.cuotas),
+    cuotas: tramoCuotas.cuotas,
+    cuota_capital_usd: redondear(financiado / tramoCuotas.cuotas),
     inicial_usd: inicial,
     financiado_usd: financiado,
   };
