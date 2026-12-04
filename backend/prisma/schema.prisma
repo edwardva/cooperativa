@@ -1619,6 +1619,8 @@ model FondoMovimiento {
   gasto_total_bs   Decimal?            @db.Decimal(14, 2)
   porcentaje       Decimal?            @db.Decimal(5, 2)
   a_cargo_socio_bs Decimal?            @db.Decimal(14, 2)
+  /// Facturas que cubre el aporte (04/12): [{ numero, monto_bs }]; su suma es el gasto total
+  facturas         Json?
   usuario_id       Int
   reversado        Boolean             @default(false)
   fecha_reverso    DateTime?

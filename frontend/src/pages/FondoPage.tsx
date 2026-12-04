@@ -37,6 +37,10 @@ const control =
   'w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-sm outline-none focus:border-primary-400 focus:ring-2 focus:ring-primary-100'
 const etiqueta = 'mb-1 block text-sm font-medium text-neutral-700'
 
+/** "N° 123: Bs 1.000,00 · Bs 500,00" para el comprobante (04/12) */
+const textoFacturas = (fs: { numero: string; monto_bs: number }[]) =>
+  fs.map((f) => `${f.numero ? `N° ${f.numero}: ` : ''}Bs ${money(f.monto_bs)}`).join(' · ')
+
 const nombreParentesco = (p: ParentescoFondo) => fondoService.PARENTESCOS.find((x) => x.valor === p)?.texto ?? p
 
 /** Bolívares en negrita; el dólar chico y en verde, sólo de referencia */
@@ -51,54 +55,84 @@ const Bs = ({ bs, usd, grande = false }: { bs: number | string; usd?: number | s
 
 type Pestana = 'movimientos' | 'ingreso' | 'ayuda' | 'familiares' | 'conceptos'
 
-/** Buscador de socio reutilizado en Ayuda y Familiares */
+/**
+ * Buscador de trabajador, en Aportes y Familiares. Busca mientras se escribe y
+ * sólo entre los socios marcados como trabajadores de El Triunfo (04/12): el
+ * fondo es sólo de ellos.
+ */
 const BuscarSocio = ({ onElegir }: { onElegir: (s: Socio) => void }) => {
   const [q, setQ] = useState('')
   const [resultados, setResultados] = useState<Socio[]>([])
   const [buscando, setBuscando] = useState(false)
   const [error, setError] = useState('')
-  const buscar = async () => {
-    if (!q.trim()) return
-    setBuscando(true)
-    setError('')
-    try {
-      const r = await sociosService.obtenerSocios({ search: q.trim(), limit: 10 })
-      setResultados(r.data)
-      if (r.data.length === 0) setError('No se encontró el socio')
-      if (r.data.length === 1 && r.data[0]) onElegir(r.data[0])
-    } catch (err) {
-      setError(getErrorMessage(err) || 'No se pudo buscar')
-    } finally {
-      setBuscando(false)
+  // Lo que se buscó por última vez: Enter elige si quedó uno solo
+  const [buscado, setBuscado] = useState('')
+
+  useEffect(() => {
+    const termino = q.trim()
+    if (!termino) {
+      setResultados([])
+      setError('')
+      setBuscado('')
+      return
     }
+    let vigente = true
+    const t = window.setTimeout(async () => {
+      setBuscando(true)
+      try {
+        const r = await sociosService.obtenerSocios({ search: termino, limit: 10, es_trabajador_triunfo: true })
+        if (!vigente) return
+        setResultados(r.data)
+        setBuscado(termino)
+        setError(r.data.length === 0 ? 'No hay ningún trabajador de El Triunfo con ese expediente, cédula o nombre' : '')
+      } catch (err) {
+        if (vigente) setError(getErrorMessage(err) || 'No se pudo buscar')
+      } finally {
+        if (vigente) setBuscando(false)
+      }
+    }, 300)
+    return () => {
+      vigente = false
+      window.clearTimeout(t)
+    }
+  }, [q])
+
+  const elegir = (s: Socio) => {
+    onElegir(s)
+    setResultados([])
+    setQ('')
+  }
+  // Enter: el único resultado, o el de ese expediente exacto (00005 = 5)
+  const elegirConEnter = () => {
+    if (buscado !== q.trim()) return
+    const exp = q.trim().replace(/^0+/, '')
+    const exacto = resultados.find((s) => s.codigo_socio.replace(/^0+/, '') === exp || s.cedula === q.trim())
+    const unico = resultados.length === 1 ? resultados[0] : undefined
+    const s = exacto ?? unico
+    if (s) elegir(s)
   }
   return (
     <div>
-      <div className="flex gap-2">
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && void buscar()}
-          placeholder="Expediente, cédula o nombre del trabajador"
-          className={`${control} max-w-md`}
-        />
-        <Button onClick={() => void buscar()} disabled={buscando}>
-          <Search className="h-4 w-4" />
-          Buscar
-        </Button>
+      <div className="flex items-center gap-2">
+        <div className="relative w-full max-w-md">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && elegirConEnter()}
+            placeholder="Expediente, cédula o nombre del trabajador"
+            className={`${control} pl-9`}
+          />
+        </div>
+        {buscando && <Loader2 className="h-4 w-4 animate-spin text-neutral-400" />}
       </div>
+      <p className="mt-1 text-xs text-neutral-500">Sólo aparecen los socios marcados como trabajadores de El Triunfo.</p>
       {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
-      {resultados.length > 1 && (
+      {resultados.length > 0 && (
         <ul className="mt-2 divide-y divide-neutral-100 rounded-xl border border-neutral-200">
           {resultados.map((s) => (
             <li key={s.id}>
-              <button
-                onClick={() => {
-                  onElegir(s)
-                  setResultados([])
-                }}
-                className="w-full px-3 py-2 text-left text-sm hover:bg-primary-50"
-              >
+              <button onClick={() => elegir(s)} className="w-full px-3 py-2 text-left text-sm hover:bg-primary-50">
                 <span className="font-mono text-primary-700">{s.codigo_socio}</span>{' '}
                 <span className="uppercase">{s.apellido}, {s.nombre}</span>{' '}
                 <span className="text-neutral-500">C.I. {s.cedula} · {s.ubicacion?.codigo ?? 'sin sector'}</span>
@@ -238,7 +272,13 @@ export default function FondoPage() {
   const [socio, setSocio] = useState<Socio | null>(null)
   const [familiares, setFamiliares] = useState<BeneficiarioFondo[]>([])
   const [historial, setHistorial] = useState<MovimientoFondo[]>([])
-  const [ayuda, setAyuda] = useState({ concepto_id: '', beneficiario_id: '', gasto: '', motivo: '' })
+  const [ayuda, setAyuda] = useState({ concepto_id: '', beneficiario_id: '', motivo: '' })
+  // Varias facturas antes de dar el aporte (04/12): el gasto es la suma
+  const facturaVacia = () => ({ numero: '', monto: '' })
+  const [facturas, setFacturas] = useState([facturaVacia()])
+  const cambiarFactura = (i: number, campo: 'numero' | 'monto', valor: string) =>
+    setFacturas((fs) => fs.map((f, j) => (j === i ? { ...f, [campo]: valor } : f)))
+  const facturasConMonto = facturas.filter((f) => numero(f.monto) > 0)
 
   const elegirSocio = async (s: Socio) => {
     setSocio(s)
@@ -258,7 +298,7 @@ export default function FondoPage() {
   const conceptoAyuda = conceptosEgreso.find((c) => String(c.id) === ayuda.concepto_id)
   // El porcentaje es siempre el del concepto: no se escribe a mano (28/11)
   const porcentajeAyuda = conceptoAyuda?.porcentaje != null ? Number(conceptoAyuda.porcentaje) : 100
-  const gastoAyuda = numero(ayuda.gasto) || 0
+  const gastoAyuda = Math.round(facturasConMonto.reduce((a, f) => a + numero(f.monto), 0) * 100) / 100
   const cubreFondo = Math.round(((gastoAyuda * porcentajeAyuda) / 100) * 100) / 100
   // La marca la pone la oficina en el socio (09/11); antes se deducía del sector
   const noEsTrabajador = !!socio && !socio.es_trabajador_triunfo
@@ -269,7 +309,11 @@ export default function FondoPage() {
       return
     }
     if (!socio || !ayuda.concepto_id || !(gastoAyuda > 0) || !ayuda.motivo.trim()) {
-      setErrorForm('Elija el trabajador y el concepto, y escriba el monto del gasto y el motivo')
+      setErrorForm('Elija el trabajador y el concepto, y escriba el monto de las facturas y el motivo')
+      return
+    }
+    if (facturas.some((f) => f.numero.trim() && !(numero(f.monto) > 0))) {
+      setErrorForm('Hay una factura sin monto: escríbalo o quítela')
       return
     }
     setGuardando(true)
@@ -280,11 +324,13 @@ export default function FondoPage() {
         socio_id: socio.id,
         beneficiario_id: ayuda.beneficiario_id ? Number(ayuda.beneficiario_id) : null,
         gasto_total_bs: gastoAyuda,
+        facturas: facturasConMonto.map((f) => ({ numero: f.numero.trim(), monto_bs: numero(f.monto) })),
         descripcion: ayuda.motivo.trim(),
       })
       setComprobante(m)
       setRecienRegistrado(true)
-      setAyuda({ concepto_id: '', beneficiario_id: '', gasto: '', motivo: '' })
+      setAyuda({ concepto_id: '', beneficiario_id: '', motivo: '' })
+      setFacturas([facturaVacia()])
       void cargarResumen()
       void elegirSocio(socio)
     } catch (err) {
@@ -413,6 +459,9 @@ export default function FondoPage() {
                   { label: 'Para', value: comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() + ` (${nombreParentesco(comprobante.beneficiario.parentesco)})` : 'El mismo trabajador' },
                   { label: 'Concepto', value: comprobante.concepto.nombre },
                   { label: 'Motivo', value: comprobante.descripcion ?? '' },
+                  ...(comprobante.facturas?.length
+                    ? [{ label: 'Facturas', value: textoFacturas(comprobante.facturas) }]
+                    : []),
                 ]
           }
           // Sin "A cargo del trabajador" (28/11): el comprobante es del dinero que sale del fondo
@@ -534,6 +583,7 @@ export default function FondoPage() {
                     ['Para', comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() : 'El mismo trabajador'],
                     ['Concepto', comprobante.concepto.nombre],
                     ['Motivo', comprobante.descripcion],
+                    ['Facturas', comprobante.facturas?.length ? textoFacturas(comprobante.facturas) : null],
                   ]
               )
                 .filter(([, v]) => v)
@@ -787,14 +837,55 @@ export default function FondoPage() {
                       ))}
                     </select>
                   </label>
-                  <label className="text-sm">
-                    <span className={etiqueta}>Monto total del gasto (Bs) *</span>
-                    <input value={ayuda.gasto} onChange={(e) => setAyuda({ ...ayuda, gasto: e.target.value })} inputMode="decimal" placeholder="0,00" className={control} />
-                  </label>
-                  <label className="text-sm">
+                  <label className="text-sm sm:col-span-2">
                     <span className={etiqueta}>Motivo *</span>
                     <input value={ayuda.motivo} onChange={(e) => setAyuda({ ...ayuda, motivo: e.target.value })} maxLength={1000} placeholder="Ej.: cristales para los lentes de la hija" className={control} />
                   </label>
+                  {/* Facturas del gasto (04/12): se agregan todas antes de dar el aporte */}
+                  <div className="sm:col-span-2">
+                    <span className={etiqueta}>Facturas *</span>
+                    <ul className="space-y-2">
+                      {facturas.map((f, i) => (
+                        <li key={i} className="flex items-center gap-2">
+                          <span className="w-6 text-right text-xs text-neutral-500">{i + 1}.</span>
+                          <input
+                            value={f.numero}
+                            onChange={(e) => cambiarFactura(i, 'numero', e.target.value)}
+                            maxLength={50}
+                            placeholder="N° de factura"
+                            className={`${control} max-w-[12rem]`}
+                          />
+                          <input
+                            value={f.monto}
+                            onChange={(e) => cambiarFactura(i, 'monto', e.target.value)}
+                            inputMode="decimal"
+                            placeholder="Monto Bs"
+                            className={`${control} max-w-[12rem]`}
+                          />
+                          {facturas.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setFacturas((fs) => fs.filter((_, j) => j !== i))}
+                              className="rounded-lg p-1.5 text-neutral-500 hover:bg-red-50 hover:text-red-600"
+                              aria-label="Quitar factura"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      <Button type="button" variant="outline" onClick={() => setFacturas((fs) => [...fs, facturaVacia()])}>
+                        <Plus className="h-4 w-4" />
+                        Agregar factura
+                      </Button>
+                      <p className="text-sm text-neutral-700">
+                        Gasto total ({facturasConMonto.length} {facturasConMonto.length === 1 ? 'factura' : 'facturas'}):{' '}
+                        <span className="font-semibold">Bs {money(gastoAyuda)}</span>
+                      </p>
+                    </div>
+                  </div>
                 </fieldset>
                 {!noEsTrabajador && gastoAyuda > 0 && (
                   // Sólo lo que sale del fondo; lo que pone el trabajador no se

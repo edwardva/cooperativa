@@ -289,7 +289,17 @@ const egresoSchema = z.object({
   concepto_id: z.number().int().positive(),
   socio_id: z.number().int().positive(),
   beneficiario_id: z.number().int().positive().optional().nullable(),
-  gasto_total_bs: z.number().positive('El monto del gasto debe ser mayor que cero'),
+  // Con facturas (04/12) el gasto total es su suma y este campo no hace falta
+  gasto_total_bs: z.number().positive('El monto del gasto debe ser mayor que cero').optional(),
+  facturas: z
+    .array(
+      z.object({
+        numero: z.string().trim().max(50).optional().default(''),
+        monto_bs: z.number().positive('Cada factura debe tener su monto'),
+      })
+    )
+    .max(50)
+    .optional(),
   // Sin porcentaje: el que vale es el del concepto (28/11)
   descripcion: z.string().trim().min(3, 'Escriba el motivo del aporte').max(1000),
 });
@@ -302,7 +312,8 @@ router.post('/egresos', authorize('fondo', 'create'), async (req: Request, res: 
         conceptoId: d.concepto_id,
         socioId: d.socio_id,
         beneficiarioId: d.beneficiario_id,
-        gastoTotalBs: d.gasto_total_bs,
+        gastoTotalBs: d.gasto_total_bs ?? 0,
+        facturas: d.facturas,
         descripcion: d.descripcion,
         usuarioId: req.user!.userId,
       });
