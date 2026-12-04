@@ -37,8 +37,9 @@ export const PERMISOS_POR_ROL: Record<string, Record<string, string[]>> = {
     asambleas: TODO,
     // Multas por inasistencia: cobrar, reversar (sólo del día) y fijar el monto
     multas: [...TODO, 'reversar_anterior'],
-    // Fondo de los trabajadores
-    fondo: [...TODO, 'reversar_anterior'],
+    // Fondo de los trabajadores. 'conceptos': crear y cambiar los conceptos y
+    // sus porcentajes, sólo el administrador (04/12)
+    fondo: [...TODO, 'reversar_anterior', 'conceptos'],
     semanas_colecta: TODO,
     tipos_cuenta: TODO,
     tipos_prestamo: TODO,
@@ -65,7 +66,7 @@ export const PERMISOS_POR_ROL: Record<string, Record<string, string[]>> = {
     // Cobran la multa y reversan la del día, como en la colecta
     multas: ['create', 'read', 'delete'],
     // Por ahora el fondo lo opera cualquier cajero (confirmado el 24/10):
-    // ingresos, ayudas, familiares y conceptos
+    // ingresos, ayudas y familiares. Los conceptos, sólo admin (04/12)
     fondo: ['create', 'read', 'update', 'delete'],
     semanas_colecta: ['read'],
     tipos_cuenta: ['read'],

@@ -35,6 +35,10 @@ export interface TipoPrestamo {
   respaldo_divisas?: boolean
   /** Línea blanca no lleva fiadores: para eso da la inicial (03/12) */
   permite_fiadores?: boolean
+  /** Divisas, efectivo y línea blanca: los respalda el aval de retiro del trabajador (04/12) */
+  admite_aval_retiro?: boolean
+  /** Gastos médicos y medicamentos: al trabajador se le da directo, sin fianza (04/12) */
+  trabajador_sin_fianza?: boolean
   estado: boolean
 }
 
@@ -147,6 +151,8 @@ export interface Prestamo {
   inicial_usd?: string | number
   inicial_ahorro_usd?: string | number
   inicial_efectivo_usd?: string | number
+  /** Aval de retiro del trabajador que lo respalda (04/12) */
+  aval_retiro_usd?: string | number
   estado: EstadoPrestamo
   fecha_solicitud?: string | null
   fecha_aprobacion?: string | null
@@ -322,6 +328,8 @@ export const crearPrestamo = async (datos: {
   inicial_ahorro_usd?: number
   inicial_efectivo_usd?: number
   inicial_efectivo_bs?: number
+  /** Aval de retiro del trabajador que lo respalda (04/12) */
+  aval_retiro_usd?: number
   observaciones?: string | null
 }): Promise<Respuesta<PrestamoDetalle>> => {
   const response = await apiClient.post('/prestamos', datos)

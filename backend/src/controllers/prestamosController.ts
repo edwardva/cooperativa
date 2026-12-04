@@ -20,6 +20,7 @@ import { exigirReversoDelDia } from '../utils/reversoDelDia';
 import { calcularMora, distribuirAbono } from '../utils/amortizacion';
 import { ponerInteresAlDia, saldosAlDia, usaInteresDiario } from '../services/interesPrestamoService';
 import { ahorroLibre, bloquearAhorro, desbloquearAhorro } from '../services/garantiaPrestamoService';
+import { avalRetiroDeSocio } from '../services/avalRetiroService';
 import {
   condicionesDelMonto,
   DIAS_POR_CUOTA,
@@ -75,6 +76,8 @@ const crearPrestamoSchema = z.object({
   inicial_ahorro_usd: z.number().min(0).optional().default(0),
   inicial_efectivo_usd: z.number().min(0).optional().default(0),
   inicial_efectivo_bs: z.number().min(0).optional().default(0),
+  // Aval de retiro del trabajador que lo respalda (04/12)
+  aval_retiro_usd: z.number().min(0).optional().default(0),
   observaciones: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -385,6 +388,8 @@ async function entregarPrestamo(
     },
   });
   const monto = Number(prestamo.monto_original_usd);
+  // El aval de retiro respalda como el ahorro: no se descuenta (04/12)
+  const aval = Number(prestamo.aval_retiro_usd);
   const divisas = prestamo.tipo_prestamo.respaldo_divisas;
   const sinInicial = prestamo.tipo_prestamo.sin_inicial;
   const base = condicionesDelMonto(monto, {
@@ -402,35 +407,38 @@ async function entregarPrestamo(
   const efectivoUsd = redondear(
     inicial.efectivo_usd + (inicial.efectivo_bs > 0 ? inicial.efectivo_bs / tasaCambio : 0)
   );
-  const cubierta = redondear(inicial.ahorro_usd + efectivoUsd);
-  const condiciones = base;
-  if (cubierta + 0.009 < condiciones.inicial_usd) {
+  // La inicial la cubren el ahorro (bloqueado), el aval de retiro (bloqueado a
+  // la vista) y lo que pone de su bolsillo
+  const cubierta = redondear(inicial.ahorro_usd + efectivoUsd + (sinInicial ? 0 : aval));
+  if (cubierta + 0.009 < base.inicial_usd) {
     throw new BadRequestError(
-      `La inicial es $${condiciones.inicial_usd} (${condiciones.tramo.inicial_porcentaje}% de $${monto}) ` +
+      `La inicial es $${base.inicial_usd} (${base.tramo.inicial_porcentaje}% de $${monto}) ` +
         `y se están cubriendo $${cubierta}`
     );
   }
-  // Se admite la diferencia del cambio a bolívares, pero un exceso grande suele
-  // ser un monto mal tecleado: mejor avisar que guardarlo
-  const tolerancia = Math.max(1, redondear(condiciones.inicial_usd * 0.01));
-  if (sinInicial && cubierta > 0) {
+  if (sinInicial && inicial.ahorro_usd + efectivoUsd > 0) {
     throw new BadRequestError(`${prestamo.tipo_prestamo.nombre} no lleva inicial: lo respalda completo el ahorro`);
   }
-  if (cubierta > condiciones.inicial_usd + tolerancia) {
-    throw new BadRequestError(
-      `Se están pagando $${cubierta} de inicial y corresponden $${condiciones.inicial_usd}. ` +
-        'Revise el monto.'
-    );
-  }
-  // Lo que se guarda es lo que cubre la inicial: el ahorro primero
-  const ahorroAplicado = Math.min(redondear(inicial.ahorro_usd), condiciones.inicial_usd);
-  const efectivoAplicado = redondear(Math.min(efectivoUsd, condiciones.inicial_usd - ahorroAplicado));
+  // Con ahorro se pone a lo sumo la inicial. De su bolsillo puede poner más
+  // (04/12): todo se descuenta del préstamo.
+  const ahorroAplicado = Math.min(redondear(inicial.ahorro_usd), base.inicial_usd);
+  const efectivoAplicado = redondear(Math.min(efectivoUsd, monto));
 
-  // Lo que se debe (03/12): el monto menos lo que puso de su bolsillo. La
-  // inicial cubierta con ahorro no se descuenta: ese ahorro queda bloqueado y
-  // el crédito es por el monto completo.
-  const financiado = redondear(monto - efectivoAplicado);
-  const cuotaCapital = redondear(financiado / condiciones.cuotas);
+  // Lo que se debe: el monto menos lo que puso de su bolsillo. La inicial
+  // cubierta con ahorro o con el aval no se descuenta: el crédito es por el
+  // monto completo (03/12). Las cuotas, por lo que queda debiendo (04/12).
+  let condiciones;
+  try {
+    condiciones = condicionesDelMonto(monto, {
+      sinMaximo: prestamo.tipo_prestamo.sin_monto_maximo,
+      sinInicial,
+      inicialEnEfectivoUsd: efectivoAplicado,
+    });
+  } catch (e) {
+    throw new BadRequestError(e instanceof Error ? e.message : 'Monto fuera de la tabla de préstamos');
+  }
+  const financiado = condiciones.financiado_usd;
+  const cuotaCapital = condiciones.cuota_capital_usd;
 
   // Del ahorro del socio se bloquea la parte de la inicial que pone con ahorro
   // y, con lo que le quede, la garantía del resto de la deuda. Los fiadores
@@ -442,7 +450,7 @@ async function entregarPrestamo(
     throw new BadRequestError(`El socio tiene $${libre} de ahorro libre y no alcanza para $${ahorroAplicado} de inicial`);
   }
   const garantiaPropia = prestamo.tipo_prestamo.permite_fiadores
-    ? redondear(Math.max(0, Math.min(libre - ahorroAplicado, financiado - ahorroAplicado)))
+    ? redondear(Math.max(0, Math.min(libre - ahorroAplicado, financiado - ahorroAplicado - aval)))
     : 0;
   await bloquearAhorro(tx, prestamo.socio_id, redondear(ahorroAplicado + garantiaPropia), tasaCambio, 'socio', divisas);
 
@@ -484,7 +492,9 @@ async function entregarPrestamo(
       // Desde acá el interés corre por día sobre el saldo
       interes_calculado_hasta: fechaEntrega,
       inicial_usd: condiciones.inicial_usd,
-      // Se fija lo que se debe con la inicial ya pagada
+      // Se fija lo que se debe con la inicial ya pagada, y sus cuotas
+      cantidad_cuotas: condiciones.cuotas,
+      plazo_semanas: condiciones.cuotas * 3,
       saldo_capital_usd: financiado,
       saldo_capital_bs: redondear(financiado * tasaCambio),
       cuota_semanal_usd: cuotaCapital,
@@ -645,10 +655,32 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
       throw new BadRequestError(`${tipo.nombre} no lleva fiadores: para eso se da la inicial`);
     }
 
+    // Gastos médicos y medicamentos: al socio trabajador se le da directo,
+    // sin fianza ni reunión (04/12)
+    const directoTrabajador = tipo.trabajador_sin_fianza && socio.es_trabajador_triunfo;
+
+    // Aval de retiro (04/12): sólo trabajadores, en los tipos que lo admiten, y
+    // hasta lo que tenga disponible
+    const aval = redondear(datos.aval_retiro_usd);
+    if (aval > 0) {
+      if (!socio.es_trabajador_triunfo) {
+        throw new BadRequestError('El aval de retiro es sólo de los trabajadores del Triunfo');
+      }
+      if (!tipo.admite_aval_retiro) {
+        throw new BadRequestError(`${tipo.nombre} no se respalda con el aval de retiro`);
+      }
+      if (aval > datos.monto_usd + 0.009) {
+        throw new BadRequestError('El aval de retiro no puede ser mayor que el préstamo');
+      }
+      const disponible = (await avalRetiroDeSocio(prisma, socio.id)).disponible_usd;
+      if (aval > disponible + 0.009) {
+        throw new BadRequestError(`El socio tiene $${disponible} disponible de aval de retiro y se están usando $${aval}`);
+      }
+    }
+
     if (tipo.moneda === 'USD' && datos.inicial_efectivo_bs > 0) {
       throw new BadRequestError(`${tipo.nombre} es en divisas: la inicial no se paga en bolívares`);
     }
-
     const fechaEntrega = fechaDia(datos.fecha_desembolso.slice(0, 10), 'La fecha de entrega');
     const tasaCambio = await obtenerTasaActual();
     const inicialEfectivoUsd = redondear(datos.inicial_efectivo_usd + datos.inicial_efectivo_bs / tasaCambio);
@@ -683,9 +715,12 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
       );
     }
     const ahorroDisponible = redondear(Math.max(0, ahorroPropio));
-    const faltante = tipo.permite_fiadores
-      ? redondear(Math.max(0, condiciones.financiado_usd - ahorroDisponible))
-      : 0;
+    // El aval de retiro respalda como el ahorro; al trabajador en gastos
+    // médicos no se le pide fianza
+    const faltante =
+      tipo.permite_fiadores && !directoTrabajador
+        ? redondear(Math.max(0, condiciones.financiado_usd - ahorroDisponible - aval))
+        : 0;
     const requiereAprobacion = faltante > 0;
     const garantizado = redondear(datos.fiadores.reduce((a, f) => a + f.monto_garantizado_usd, 0));
 
@@ -747,6 +782,7 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
           saldo_interes_usd: 0,
           saldo_interes_bs: 0,
           inicial_usd: condiciones.inicial_usd,
+          aval_retiro_usd: aval,
           estado: requiereAprobacion ? 'solicitado' : 'activo',
           fecha_solicitud: hoyDia(),
           fecha_desembolso: fechaEntrega,

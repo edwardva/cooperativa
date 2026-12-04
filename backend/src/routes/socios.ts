@@ -14,10 +14,11 @@ import {
   actualizarBeneficiario,
   eliminarBeneficiario,
   obtenerEstadisticasSocios,
+  obtenerAvalRetiro,
 } from '../controllers/sociosController';
 import { consultarCedulaCne } from '../controllers/cneController';
 import { authenticate } from '../middleware/authenticate';
-import { authorize } from '../middleware/authorize';
+import { authorize, authorizeAny } from '../middleware/authorize';
 
 const router = Router();
 
@@ -56,7 +57,15 @@ router.get(
  * Nombres y apellidos del CNE para la inscripción (vía cedula.com.ve)
  * Permisos: socios:create
  */
-router.get('/cne/:cedula', authorize('socios', 'create'), consultarCedulaCne);
+// También al editar: con otra cédula se traen sus nombres (04/12)
+router.get(
+  '/cne/:cedula',
+  authorizeAny([
+    { module: 'socios', action: 'create' },
+    { module: 'socios', action: 'update' },
+  ]),
+  consultarCedulaCne
+);
 
 /**
  * GET /api/socios/buscar/:cedula
@@ -79,6 +88,12 @@ router.get(
   authorize('socios', 'read'),
   buscarSocioPorExpediente
 );
+
+/**
+ * GET /api/socios/:id/aval-retiro
+ * Aval de retiro del trabajador: acumulado, bloqueado y disponible (04/12)
+ */
+router.get('/:id/aval-retiro', authorize('socios', 'read'), obtenerAvalRetiro);
 
 /**
  * GET /api/socios/:id

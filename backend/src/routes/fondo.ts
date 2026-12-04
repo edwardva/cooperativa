@@ -60,11 +60,31 @@ const conceptoSchema = z.object({
   activo: z.boolean().optional(),
 });
 
-router.post('/conceptos', authorize('fondo', 'update'), async (req: Request, res: Response, next: NextFunction) => {
+/** ¿Ya hay otro concepto del mismo tipo con ese nombre? */
+const exigirNombreLibre = async (tipo: 'ingreso' | 'egreso', nombre: string, salvoId?: number) => {
+  const otro = await prisma.fondoConcepto.findFirst({
+    where: { tipo, nombre: { equals: nombre, mode: 'insensitive' }, ...(salvoId ? { id: { not: salvoId } } : {}) },
+  });
+  if (otro) throw new BadRequestError(`Ya existe el concepto "${otro.nombre}"`);
+};
+
+// Los conceptos y sus porcentajes los maneja sólo el administrador (04/12).
+// El porcentaje de un gasto se escribe siempre: antes, si no se entendía,
+// quedaba en 100 % sin avisar. Cada aporte guarda el porcentaje con el que se
+// calculó, así que cambiarlo después no toca los aportes ya dados.
+router.post('/conceptos', authorize('fondo', 'conceptos'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const d = cuerpo(conceptoSchema, req);
-    const concepto = await prisma.fondoConcepto.create({
-      data: { tipo: d.tipo, nombre: d.nombre, porcentaje: d.tipo === 'egreso' ? (d.porcentaje ?? 100) : null },
+    if (d.tipo === 'egreso' && (d.porcentaje === undefined || d.porcentaje === null)) {
+      throw new BadRequestError('Indique el porcentaje del gasto que cubre el fondo, entre 1 y 100');
+    }
+    await exigirNombreLibre(d.tipo, d.nombre);
+    const concepto = await prisma.$transaction(async (tx) => {
+      const c = await tx.fondoConcepto.create({
+        data: { tipo: d.tipo, nombre: d.nombre, porcentaje: d.tipo === 'egreso' ? d.porcentaje! : null },
+      });
+      await registrarAuditoria(tx, { req, accion: 'CREAR', modulo: 'fondo', registro_id: c.id, despues: c });
+      return c;
     });
     res.status(201).json({ success: true, data: concepto });
   } catch (error) {
@@ -72,12 +92,16 @@ router.post('/conceptos', authorize('fondo', 'update'), async (req: Request, res
   }
 });
 
-router.put('/conceptos/:id', authorize('fondo', 'update'), async (req: Request, res: Response, next: NextFunction) => {
+router.put('/conceptos/:id', authorize('fondo', 'conceptos'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = Number(req.params.id);
     const d = cuerpo(conceptoSchema.omit({ tipo: true }).partial(), req);
     const previo = await prisma.fondoConcepto.findUnique({ where: { id } });
     if (!previo) throw new NotFoundError('Concepto no encontrado');
+    if (d.nombre !== undefined) await exigirNombreLibre(previo.tipo, d.nombre, id);
+    if (previo.tipo === 'egreso' && d.porcentaje === null) {
+      throw new BadRequestError('Un gasto tiene que tener su porcentaje, entre 1 y 100');
+    }
     const concepto = await prisma.$transaction(async (tx) => {
       const c = await tx.fondoConcepto.update({
         where: { id },
@@ -289,7 +313,17 @@ const egresoSchema = z.object({
   concepto_id: z.number().int().positive(),
   socio_id: z.number().int().positive(),
   beneficiario_id: z.number().int().positive().optional().nullable(),
-  gasto_total_bs: z.number().positive('El monto del gasto debe ser mayor que cero'),
+  // Con facturas (04/12) el gasto total es su suma y este campo no hace falta
+  gasto_total_bs: z.number().positive('El monto del gasto debe ser mayor que cero').optional(),
+  facturas: z
+    .array(
+      z.object({
+        numero: z.string().trim().max(50).optional().default(''),
+        monto_bs: z.number().positive('Cada factura debe tener su monto'),
+      })
+    )
+    .max(50)
+    .optional(),
   // Sin porcentaje: el que vale es el del concepto (28/11)
   descripcion: z.string().trim().min(3, 'Escriba el motivo del aporte').max(1000),
 });
@@ -302,7 +336,8 @@ router.post('/egresos', authorize('fondo', 'create'), async (req: Request, res: 
         conceptoId: d.concepto_id,
         socioId: d.socio_id,
         beneficiarioId: d.beneficiario_id,
-        gastoTotalBs: d.gasto_total_bs,
+        gastoTotalBs: d.gasto_total_bs ?? 0,
+        facturas: d.facturas,
         descripcion: d.descripcion,
         usuarioId: req.user!.userId,
       });

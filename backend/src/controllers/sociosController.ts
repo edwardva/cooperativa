@@ -6,6 +6,8 @@ import { datosDeRetiro } from '../utils/datosRetiro';
 import { revisarCedula } from '../utils/personas';
 import { registrarAuditoria } from '../services/auditoriaService';
 import { propagarSocioAPersona, vincularPersonaDeSocio } from '../services/personasService';
+import { nombresNoCoincidenConCne } from '../services/nombresCedulaService';
+import { avalRetiroDeSocio } from '../services/avalRetiroService';
 import { etiquetaFeria } from '../services/trabajadoresService';
 import { motivoNoHabilitado, RESPUESTA_NO_HABILITADO } from '../utils/socioHabilitado';
 import { idsSociosPorTexto } from '../services/busquedaSociosService';
@@ -82,6 +84,8 @@ const actualizarSocioSchema = z.object({
   es_delegado: z.boolean().optional(),
   es_trabajador_triunfo: z.boolean().optional(),
   estado: z.enum(['activo', 'suspendido', 'retirado', 'invalido']).optional(),
+  // Aval de retiro: lo carga la oficina con lo que informa contabilidad (04/12)
+  aval_retiro_usd: z.number().min(0).max(10_000_000).optional(),
 });
 
 const actualizarCodigoSocialSchema = z.object({
@@ -616,6 +620,13 @@ export const crearSocio = async (req: Request, res: Response): Promise<void> => 
     }
     datos.cedula = cedula;
 
+    // Los nombres tienen que ser los de la cédula en el CNE (04/12)
+    const nombresMalos = await nombresNoCoincidenConCne(cedula, datos.nombre, datos.apellido);
+    if (nombresMalos) {
+      res.status(400).json({ success: false, error: { code: 'NOMBRES_NO_SON_DEL_CNE', message: nombresMalos } });
+      return;
+    }
+
     // Validar código de socio único
     const codigoExistente = await prisma.socio.findUnique({
       where: { codigo_socio: datos.codigo_socio },
@@ -797,6 +808,24 @@ export const actualizarSocio = async (req: Request, res: Response): Promise<void
       }
     }
 
+    // Con otra cédula, o con otros nombres, los nombres tienen que ser los de
+    // la cédula en el CNE (04/12). Si no cambia nada de eso no se consulta:
+    // los registros migrados se siguen pudiendo editar (teléfono, feria...).
+    const cedulaFinal = datos.cedula ?? socioExistente.cedula;
+    const nombreFinal = datos.nombre ?? socioExistente.nombre;
+    const apellidoFinal = datos.apellido ?? socioExistente.apellido;
+    if (
+      cedulaFinal !== socioExistente.cedula ||
+      nombreFinal !== socioExistente.nombre ||
+      apellidoFinal !== socioExistente.apellido
+    ) {
+      const nombresMalos = await nombresNoCoincidenConCne(cedulaFinal, nombreFinal, apellidoFinal);
+      if (nombresMalos) {
+        res.status(400).json({ success: false, error: { code: 'NOMBRES_NO_SON_DEL_CNE', message: nombresMalos } });
+        return;
+      }
+    }
+
     // El email se valida SOLO SI CAMBIA, por lo mismo que la cedula: hay 68
     // correos heredados de la migracion con formato invalido, y exigirselos
     // impedia editarle el telefono o la feria a esos socios.
@@ -874,6 +903,23 @@ export const actualizarSocio = async (req: Request, res: Response): Promise<void
 
     // Preparar datos de actualización
     const datosActualizacion: any = { ...datos };
+    // El aval de retiro es sólo de los trabajadores del Triunfo, y se anota
+    // cuándo se actualizó por última vez (04/12)
+    if (datos.aval_retiro_usd !== undefined) {
+      const trabajador = datos.es_trabajador_triunfo ?? socioExistente.es_trabajador_triunfo;
+      if (!trabajador && datos.aval_retiro_usd > 0) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'NO_ES_TRABAJADOR', message: 'El aval de retiro es sólo de los trabajadores del Triunfo' },
+        });
+        return;
+      }
+      if (datos.aval_retiro_usd !== Number(socioExistente.aval_retiro_usd)) {
+        datosActualizacion.aval_retiro_actualizado_at = new Date();
+      } else {
+        delete datosActualizacion.aval_retiro_usd;
+      }
+    }
     if (datos.fecha_nacimiento) {
       datosActualizacion.fecha_nacimiento = new Date(datos.fecha_nacimiento);
     }
@@ -2067,5 +2113,24 @@ export const obtenerEstadisticasSocios = async (_req: Request, res: Response): P
         message: 'Error al obtener estadísticas',
       },
     });
+  }
+};
+
+/**
+ * GET /api/socios/:id/aval-retiro
+ *
+ * El aval de retiro del trabajador (04/12): lo acumulado que cargó la oficina,
+ * lo bloqueado por sus préstamos abiertos y lo disponible.
+ */
+export const obtenerAvalRetiro = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = parseInt(String(req.params.id), 10);
+    if (isNaN(id)) {
+      res.status(400).json({ success: false, error: { code: 'INVALID_ID', message: 'ID inválido' } });
+      return;
+    }
+    res.json({ success: true, data: await avalRetiroDeSocio(prisma, id) });
+  } catch (error) {
+    responderError(res, error, 'Error al consultar el aval de retiro');
   }
 };

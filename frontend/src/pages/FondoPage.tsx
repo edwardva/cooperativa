@@ -37,6 +37,27 @@ const control =
   'w-full rounded-xl border border-neutral-200 bg-white px-3 py-2 text-sm outline-none focus:border-primary-400 focus:ring-2 focus:ring-primary-100'
 const etiqueta = 'mb-1 block text-sm font-medium text-neutral-700'
 
+/**
+ * Un porcentaje como lo escriben: "80", "80%", "80,5" o "80.5". Antes se leía
+ * como monto en bolívares ("80%" no era número) y quedaba en 100 sin avisar.
+ */
+const leerPorcentaje = (t: string): number | null => {
+  const limpio = t.replace(/%/g, '').replace(/\s/g, '').replace(',', '.')
+  if (!limpio) return null
+  const n = Number(limpio)
+  return Number.isFinite(n) && n >= 1 && n <= 100 ? Math.round(n * 100) / 100 : null
+}
+
+/** El porcentaje que dice el nombre ("REINTEGRO DEL 80%"), si dice alguno */
+const porcentajeDelNombre = (nombre: string): number | null => {
+  const m = nombre.match(/(\d+(?:[.,]\d+)?)\s*%/)
+  return m?.[1] ? Number(m[1].replace(',', '.')) : null
+}
+
+/** "N° 123: Bs 1.000,00 · Bs 500,00" para el comprobante (04/12) */
+const textoFacturas = (fs: { numero: string; monto_bs: number }[]) =>
+  fs.map((f) => `${f.numero ? `N° ${f.numero}: ` : ''}Bs ${money(f.monto_bs)}`).join(' · ')
+
 const nombreParentesco = (p: ParentescoFondo) => fondoService.PARENTESCOS.find((x) => x.valor === p)?.texto ?? p
 
 /** Bolívares en negrita; el dólar chico y en verde, sólo de referencia */
@@ -51,54 +72,84 @@ const Bs = ({ bs, usd, grande = false }: { bs: number | string; usd?: number | s
 
 type Pestana = 'movimientos' | 'ingreso' | 'ayuda' | 'familiares' | 'conceptos'
 
-/** Buscador de socio reutilizado en Ayuda y Familiares */
+/**
+ * Buscador de trabajador, en Aportes y Familiares. Busca mientras se escribe y
+ * sólo entre los socios marcados como trabajadores de El Triunfo (04/12): el
+ * fondo es sólo de ellos.
+ */
 const BuscarSocio = ({ onElegir }: { onElegir: (s: Socio) => void }) => {
   const [q, setQ] = useState('')
   const [resultados, setResultados] = useState<Socio[]>([])
   const [buscando, setBuscando] = useState(false)
   const [error, setError] = useState('')
-  const buscar = async () => {
-    if (!q.trim()) return
-    setBuscando(true)
-    setError('')
-    try {
-      const r = await sociosService.obtenerSocios({ search: q.trim(), limit: 10 })
-      setResultados(r.data)
-      if (r.data.length === 0) setError('No se encontró el socio')
-      if (r.data.length === 1 && r.data[0]) onElegir(r.data[0])
-    } catch (err) {
-      setError(getErrorMessage(err) || 'No se pudo buscar')
-    } finally {
-      setBuscando(false)
+  // Lo que se buscó por última vez: Enter elige si quedó uno solo
+  const [buscado, setBuscado] = useState('')
+
+  useEffect(() => {
+    const termino = q.trim()
+    if (!termino) {
+      setResultados([])
+      setError('')
+      setBuscado('')
+      return
     }
+    let vigente = true
+    const t = window.setTimeout(async () => {
+      setBuscando(true)
+      try {
+        const r = await sociosService.obtenerSocios({ search: termino, limit: 10, es_trabajador_triunfo: true })
+        if (!vigente) return
+        setResultados(r.data)
+        setBuscado(termino)
+        setError(r.data.length === 0 ? 'No hay ningún trabajador de El Triunfo con ese expediente, cédula o nombre' : '')
+      } catch (err) {
+        if (vigente) setError(getErrorMessage(err) || 'No se pudo buscar')
+      } finally {
+        if (vigente) setBuscando(false)
+      }
+    }, 300)
+    return () => {
+      vigente = false
+      window.clearTimeout(t)
+    }
+  }, [q])
+
+  const elegir = (s: Socio) => {
+    onElegir(s)
+    setResultados([])
+    setQ('')
+  }
+  // Enter: el único resultado, o el de ese expediente exacto (00005 = 5)
+  const elegirConEnter = () => {
+    if (buscado !== q.trim()) return
+    const exp = q.trim().replace(/^0+/, '')
+    const exacto = resultados.find((s) => s.codigo_socio.replace(/^0+/, '') === exp || s.cedula === q.trim())
+    const unico = resultados.length === 1 ? resultados[0] : undefined
+    const s = exacto ?? unico
+    if (s) elegir(s)
   }
   return (
     <div>
-      <div className="flex gap-2">
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && void buscar()}
-          placeholder="Expediente, cédula o nombre del trabajador"
-          className={`${control} max-w-md`}
-        />
-        <Button onClick={() => void buscar()} disabled={buscando}>
-          <Search className="h-4 w-4" />
-          Buscar
-        </Button>
+      <div className="flex items-center gap-2">
+        <div className="relative w-full max-w-md">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && elegirConEnter()}
+            placeholder="Expediente, cédula o nombre del trabajador"
+            className={`${control} pl-9`}
+          />
+        </div>
+        {buscando && <Loader2 className="h-4 w-4 animate-spin text-neutral-400" />}
       </div>
+      <p className="mt-1 text-xs text-neutral-500">Sólo aparecen los socios marcados como trabajadores de El Triunfo.</p>
       {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
-      {resultados.length > 1 && (
+      {resultados.length > 0 && (
         <ul className="mt-2 divide-y divide-neutral-100 rounded-xl border border-neutral-200">
           {resultados.map((s) => (
             <li key={s.id}>
-              <button
-                onClick={() => {
-                  onElegir(s)
-                  setResultados([])
-                }}
-                className="w-full px-3 py-2 text-left text-sm hover:bg-primary-50"
-              >
+              <button onClick={() => elegir(s)} className="w-full px-3 py-2 text-left text-sm hover:bg-primary-50">
                 <span className="font-mono text-primary-700">{s.codigo_socio}</span>{' '}
                 <span className="uppercase">{s.apellido}, {s.nombre}</span>{' '}
                 <span className="text-neutral-500">C.I. {s.cedula} · {s.ubicacion?.codigo ?? 'sin sector'}</span>
@@ -116,6 +167,8 @@ export default function FondoPage() {
   const { hasPermission } = usePermissions()
   const puedeRegistrar = hasPermission('fondo', 'create')
   const puedeEditar = hasPermission('fondo', 'update')
+  // Los conceptos y sus porcentajes, sólo el administrador (04/12)
+  const puedeConceptos = hasPermission('fondo', 'conceptos')
   const puedeReversar = hasPermission('fondo', 'delete')
 
   const [pestana, setPestana] = useState<Pestana>('movimientos')
@@ -238,7 +291,13 @@ export default function FondoPage() {
   const [socio, setSocio] = useState<Socio | null>(null)
   const [familiares, setFamiliares] = useState<BeneficiarioFondo[]>([])
   const [historial, setHistorial] = useState<MovimientoFondo[]>([])
-  const [ayuda, setAyuda] = useState({ concepto_id: '', beneficiario_id: '', gasto: '', motivo: '' })
+  const [ayuda, setAyuda] = useState({ concepto_id: '', beneficiario_id: '', motivo: '' })
+  // Varias facturas antes de dar el aporte (04/12): el gasto es la suma
+  const facturaVacia = () => ({ numero: '', monto: '' })
+  const [facturas, setFacturas] = useState([facturaVacia()])
+  const cambiarFactura = (i: number, campo: 'numero' | 'monto', valor: string) =>
+    setFacturas((fs) => fs.map((f, j) => (j === i ? { ...f, [campo]: valor } : f)))
+  const facturasConMonto = facturas.filter((f) => numero(f.monto) > 0)
 
   const elegirSocio = async (s: Socio) => {
     setSocio(s)
@@ -258,7 +317,7 @@ export default function FondoPage() {
   const conceptoAyuda = conceptosEgreso.find((c) => String(c.id) === ayuda.concepto_id)
   // El porcentaje es siempre el del concepto: no se escribe a mano (28/11)
   const porcentajeAyuda = conceptoAyuda?.porcentaje != null ? Number(conceptoAyuda.porcentaje) : 100
-  const gastoAyuda = numero(ayuda.gasto) || 0
+  const gastoAyuda = Math.round(facturasConMonto.reduce((a, f) => a + numero(f.monto), 0) * 100) / 100
   const cubreFondo = Math.round(((gastoAyuda * porcentajeAyuda) / 100) * 100) / 100
   // La marca la pone la oficina en el socio (09/11); antes se deducía del sector
   const noEsTrabajador = !!socio && !socio.es_trabajador_triunfo
@@ -269,7 +328,11 @@ export default function FondoPage() {
       return
     }
     if (!socio || !ayuda.concepto_id || !(gastoAyuda > 0) || !ayuda.motivo.trim()) {
-      setErrorForm('Elija el trabajador y el concepto, y escriba el monto del gasto y el motivo')
+      setErrorForm('Elija el trabajador y el concepto, y escriba el monto de las facturas y el motivo')
+      return
+    }
+    if (facturas.some((f) => f.numero.trim() && !(numero(f.monto) > 0))) {
+      setErrorForm('Hay una factura sin monto: escríbalo o quítela')
       return
     }
     setGuardando(true)
@@ -280,11 +343,13 @@ export default function FondoPage() {
         socio_id: socio.id,
         beneficiario_id: ayuda.beneficiario_id ? Number(ayuda.beneficiario_id) : null,
         gasto_total_bs: gastoAyuda,
+        facturas: facturasConMonto.map((f) => ({ numero: f.numero.trim(), monto_bs: numero(f.monto) })),
         descripcion: ayuda.motivo.trim(),
       })
       setComprobante(m)
       setRecienRegistrado(true)
-      setAyuda({ concepto_id: '', beneficiario_id: '', gasto: '', motivo: '' })
+      setAyuda({ concepto_id: '', beneficiario_id: '', motivo: '' })
+      setFacturas([facturaVacia()])
       void cargarResumen()
       void elegirSocio(socio)
     } catch (err) {
@@ -337,35 +402,46 @@ export default function FondoPage() {
   }
 
   // ----------------------------------------------------------------- Conceptos
-  const [nuevoConcepto, setNuevoConcepto] = useState({ tipo: 'egreso' as 'ingreso' | 'egreso', nombre: '', porcentaje: '' })
+  // Alta y edición en el mismo formulario: id 0 es uno nuevo (04/12)
+  const conceptoVacio = { id: 0, tipo: 'egreso' as 'ingreso' | 'egreso', nombre: '', porcentaje: '' }
+  const [editConcepto, setEditConcepto] = useState(conceptoVacio)
+  const [errorConcepto, setErrorConcepto] = useState('')
+  const [guardandoConcepto, setGuardandoConcepto] = useState(false)
+  // Gasto de ejemplo para ver el cálculo antes de guardar
+  const [gastoEjemplo, setGastoEjemplo] = useState('1000')
+  const porcentajeEditado = leerPorcentaje(editConcepto.porcentaje)
   const guardarConcepto = async () => {
-    if (!nuevoConcepto.nombre.trim()) return
-    try {
-      await fondoService.crearConcepto({
-        tipo: nuevoConcepto.tipo,
-        nombre: nuevoConcepto.nombre.trim(),
-        porcentaje: nuevoConcepto.tipo === 'egreso' ? numero(nuevoConcepto.porcentaje) || 100 : null,
-      })
-      setNuevoConcepto({ ...nuevoConcepto, nombre: '', porcentaje: '' })
-      void cargarConceptos()
-    } catch (err) {
-      setError(getErrorMessage(err) || 'No se pudo crear el concepto')
-    }
-  }
-  const cambiarPorcentaje = async (c: ConceptoFondo) => {
-    const valor = window.prompt(`Porcentaje que cubre el fondo para "${c.nombre}":`, String(c.porcentaje ?? 100))
-    if (valor === null) return
-    const n = numero(valor)
-    if (!(n >= 1 && n <= 100)) {
-      setError('El porcentaje debe estar entre 1 y 100')
+    const nombre = editConcepto.nombre.trim()
+    if (nombre.length < 2) {
+      setErrorConcepto('Escriba el nombre del concepto')
       return
     }
+    if (editConcepto.tipo === 'egreso' && porcentajeEditado === null) {
+      setErrorConcepto('Escriba el porcentaje del gasto que cubre el fondo: un número entre 1 y 100')
+      return
+    }
+    setGuardandoConcepto(true)
+    setErrorConcepto('')
     try {
-      await fondoService.actualizarConcepto(c.id, { porcentaje: n })
+      const porcentaje = editConcepto.tipo === 'egreso' ? porcentajeEditado : null
+      if (editConcepto.id) await fondoService.actualizarConcepto(editConcepto.id, { nombre, porcentaje })
+      else await fondoService.crearConcepto({ tipo: editConcepto.tipo, nombre, porcentaje })
+      setEditConcepto({ ...conceptoVacio, tipo: editConcepto.tipo })
       void cargarConceptos()
     } catch (err) {
-      setError(getErrorMessage(err) || 'No se pudo cambiar el porcentaje')
+      setErrorConcepto(getErrorMessage(err) || 'No se pudo guardar el concepto')
+    } finally {
+      setGuardandoConcepto(false)
     }
+  }
+  const editarConcepto = (c: ConceptoFondo) => {
+    setErrorConcepto('')
+    setEditConcepto({
+      id: c.id,
+      tipo: c.tipo,
+      nombre: c.nombre,
+      porcentaje: c.porcentaje != null ? String(Number(c.porcentaje)).replace('.', ',') : '',
+    })
   }
 
   // ---------------------------------------------------------------- Impresión
@@ -413,6 +489,9 @@ export default function FondoPage() {
                   { label: 'Para', value: comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() + ` (${nombreParentesco(comprobante.beneficiario.parentesco)})` : 'El mismo trabajador' },
                   { label: 'Concepto', value: comprobante.concepto.nombre },
                   { label: 'Motivo', value: comprobante.descripcion ?? '' },
+                  ...(comprobante.facturas?.length
+                    ? [{ label: 'Facturas', value: textoFacturas(comprobante.facturas) }]
+                    : []),
                 ]
           }
           // Sin "A cargo del trabajador" (28/11): el comprobante es del dinero que sale del fondo
@@ -534,6 +613,7 @@ export default function FondoPage() {
                     ['Para', comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() : 'El mismo trabajador'],
                     ['Concepto', comprobante.concepto.nombre],
                     ['Motivo', comprobante.descripcion],
+                    ['Facturas', comprobante.facturas?.length ? textoFacturas(comprobante.facturas) : null],
                   ]
               )
                 .filter(([, v]) => v)
@@ -787,14 +867,55 @@ export default function FondoPage() {
                       ))}
                     </select>
                   </label>
-                  <label className="text-sm">
-                    <span className={etiqueta}>Monto total del gasto (Bs) *</span>
-                    <input value={ayuda.gasto} onChange={(e) => setAyuda({ ...ayuda, gasto: e.target.value })} inputMode="decimal" placeholder="0,00" className={control} />
-                  </label>
-                  <label className="text-sm">
+                  <label className="text-sm sm:col-span-2">
                     <span className={etiqueta}>Motivo *</span>
                     <input value={ayuda.motivo} onChange={(e) => setAyuda({ ...ayuda, motivo: e.target.value })} maxLength={1000} placeholder="Ej.: cristales para los lentes de la hija" className={control} />
                   </label>
+                  {/* Facturas del gasto (04/12): se agregan todas antes de dar el aporte */}
+                  <div className="sm:col-span-2">
+                    <span className={etiqueta}>Facturas *</span>
+                    <ul className="space-y-2">
+                      {facturas.map((f, i) => (
+                        <li key={i} className="flex items-center gap-2">
+                          <span className="w-6 text-right text-xs text-neutral-500">{i + 1}.</span>
+                          <input
+                            value={f.numero}
+                            onChange={(e) => cambiarFactura(i, 'numero', e.target.value)}
+                            maxLength={50}
+                            placeholder="N° de factura"
+                            className={`${control} max-w-[12rem]`}
+                          />
+                          <input
+                            value={f.monto}
+                            onChange={(e) => cambiarFactura(i, 'monto', e.target.value)}
+                            inputMode="decimal"
+                            placeholder="Monto Bs"
+                            className={`${control} max-w-[12rem]`}
+                          />
+                          {facturas.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setFacturas((fs) => fs.filter((_, j) => j !== i))}
+                              className="rounded-lg p-1.5 text-neutral-500 hover:bg-red-50 hover:text-red-600"
+                              aria-label="Quitar factura"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      <Button type="button" variant="outline" onClick={() => setFacturas((fs) => [...fs, facturaVacia()])}>
+                        <Plus className="h-4 w-4" />
+                        Agregar factura
+                      </Button>
+                      <p className="text-sm text-neutral-700">
+                        Gasto total ({facturasConMonto.length} {facturasConMonto.length === 1 ? 'factura' : 'facturas'}):{' '}
+                        <span className="font-semibold">Bs {money(gastoAyuda)}</span>
+                      </p>
+                    </div>
+                  </div>
                 </fieldset>
                 {!noEsTrabajador && gastoAyuda > 0 && (
                   // Sólo lo que sale del fondo; lo que pone el trabajador no se
@@ -936,19 +1057,37 @@ export default function FondoPage() {
                 <p className="mb-2 text-sm font-semibold text-neutral-800">
                   {t === 'egreso' ? 'Gastos que cubre el fondo (y en qué porcentaje)' : 'Orígenes de los ingresos'}
                 </p>
+                {t === 'egreso' && (
+                  <p className="mb-2 text-xs text-neutral-500">
+                    De un gasto de Bs {money(1000)}: lo que entrega el fondo y lo que pone el trabajador. Cada aporte
+                    guarda el porcentaje con el que se calculó; cambiarlo aquí no toca los aportes ya entregados.
+                  </p>
+                )}
                 <ul className="divide-y divide-neutral-100 text-sm">
-                  {conceptos.filter((c) => c.tipo === t).map((c) => (
-                    <li key={c.id} className={`flex items-center justify-between gap-2 py-2 ${c.activo ? '' : 'text-neutral-400'}`}>
+                  {conceptos.filter((c) => c.tipo === t).map((c) => {
+                    const pct = Number(c.porcentaje ?? 100)
+                    const dice = porcentajeDelNombre(c.nombre)
+                    return (
+                    <li key={c.id} className={`flex flex-wrap items-center justify-between gap-2 py-2 ${c.activo ? '' : 'text-neutral-400'}`}>
                       <span>
                         {c.nombre}
-                        {t === 'egreso' && <span className="ml-2 font-semibold text-primary-700">{money(c.porcentaje ?? 100)} %</span>}
+                        {t === 'egreso' && <span className="ml-2 font-semibold text-primary-700">{money(pct)} %</span>}
                         {!c.activo && <span className="ml-2 text-xs">(inactivo)</span>}
+                        {t === 'egreso' && (
+                          <span className="block text-xs text-neutral-500">
+                            Fondo Bs {money(10 * pct)} · trabajador Bs {money(1000 - 10 * pct)}
+                          </span>
+                        )}
+                        {t === 'egreso' && dice !== null && Math.abs(dice - pct) > 0.001 && (
+                          <span className="mt-0.5 flex items-center gap-1 text-xs font-medium text-amber-700">
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            El nombre dice {money(dice)} % pero calcula con {money(pct)} %
+                          </span>
+                        )}
                       </span>
-                      {puedeEditar && (
+                      {puedeConceptos && (
                         <span className="flex gap-1">
-                          {t === 'egreso' && c.activo && (
-                            <Button size="sm" variant="ghost" onClick={() => void cambiarPorcentaje(c)}>Porcentaje</Button>
-                          )}
+                          <Button size="sm" variant="ghost" onClick={() => editarConcepto(c)}>Editar</Button>
                           <Button
                             size="sm"
                             variant="ghost"
@@ -959,28 +1098,109 @@ export default function FondoPage() {
                         </span>
                       )}
                     </li>
-                  ))}
+                    )
+                  })}
                 </ul>
               </Card>
             ))}
-            {puedeEditar && (
+            {puedeConceptos ? (
               <Card className="p-4 lg:col-span-2">
-                <p className="mb-2 text-sm font-semibold text-neutral-800">Nuevo concepto</p>
-                <div className="flex flex-wrap items-end gap-2">
-                  <select value={nuevoConcepto.tipo} onChange={(e) => setNuevoConcepto({ ...nuevoConcepto, tipo: e.target.value as 'ingreso' | 'egreso' })} className={`${control} w-40`}>
-                    <option value="egreso">Gasto</option>
-                    <option value="ingreso">Ingreso</option>
-                  </select>
-                  <input value={nuevoConcepto.nombre} onChange={(e) => setNuevoConcepto({ ...nuevoConcepto, nombre: e.target.value })} placeholder="Nombre" maxLength={100} className={`${control} max-w-xs`} />
-                  {nuevoConcepto.tipo === 'egreso' && (
-                    <input value={nuevoConcepto.porcentaje} onChange={(e) => setNuevoConcepto({ ...nuevoConcepto, porcentaje: e.target.value })} placeholder="% que cubre" inputMode="decimal" className={`${control} w-32`} />
+                <p className="mb-3 text-sm font-semibold text-neutral-800">
+                  {editConcepto.id ? `Editar "${conceptos.find((c) => c.id === editConcepto.id)?.nombre ?? ''}"` : 'Nuevo concepto'}
+                </p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[10rem_1fr_10rem]">
+                  <label className="text-sm">
+                    <span className={etiqueta}>Tipo</span>
+                    <select
+                      value={editConcepto.tipo}
+                      disabled={!!editConcepto.id}
+                      onChange={(e) => setEditConcepto({ ...editConcepto, tipo: e.target.value as 'ingreso' | 'egreso' })}
+                      className={control}
+                    >
+                      <option value="egreso">Gasto (aporte)</option>
+                      <option value="ingreso">Ingreso</option>
+                    </select>
+                  </label>
+                  <label className="text-sm">
+                    <span className={etiqueta}>Nombre *</span>
+                    <input
+                      value={editConcepto.nombre}
+                      onChange={(e) => setEditConcepto({ ...editConcepto, nombre: e.target.value })}
+                      placeholder={editConcepto.tipo === 'egreso' ? 'Ej.: Reintegro de medicinas' : 'Ej.: Venta de pollo'}
+                      maxLength={100}
+                      className={control}
+                    />
+                  </label>
+                  {editConcepto.tipo === 'egreso' && (
+                    <label className="text-sm">
+                      <span className={etiqueta}>Cubre el fondo (%) *</span>
+                      <input
+                        value={editConcepto.porcentaje}
+                        onChange={(e) => setEditConcepto({ ...editConcepto, porcentaje: e.target.value })}
+                        placeholder="Ej.: 80"
+                        inputMode="decimal"
+                        className={control}
+                      />
+                    </label>
                   )}
-                  <Button onClick={() => void guardarConcepto()}>
-                    <Plus className="h-4 w-4" />
-                    Agregar
+                </div>
+                {/* El cálculo, a la vista antes de guardar (04/12) */}
+                {editConcepto.tipo === 'egreso' && (
+                  <div className="mt-3 rounded-xl bg-neutral-50 p-3 text-sm">
+                    {porcentajeEditado === null ? (
+                      <p className={editConcepto.porcentaje ? 'text-red-600' : 'text-neutral-500'}>
+                        {editConcepto.porcentaje
+                          ? 'El porcentaje debe ser un número entre 1 y 100.'
+                          : 'Escriba el porcentaje para ver el cálculo.'}
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="text-neutral-600">Con un gasto de Bs</span>
+                        <input
+                          value={gastoEjemplo}
+                          onChange={(e) => setGastoEjemplo(e.target.value)}
+                          inputMode="decimal"
+                          className={`${control} w-28 py-1`}
+                        />
+                        <span>
+                          el fondo entrega{' '}
+                          <span className="font-semibold text-primary-700">
+                            Bs {money(Math.round((numero(gastoEjemplo) || 0) * porcentajeEditado) / 100)}
+                          </span>{' '}
+                          ({money(porcentajeEditado)} %) y el trabajador pone{' '}
+                          <span className="font-semibold">
+                            Bs {money((numero(gastoEjemplo) || 0) - Math.round((numero(gastoEjemplo) || 0) * porcentajeEditado) / 100)}
+                          </span>
+                          .
+                        </span>
+                      </div>
+                    )}
+                    {(() => {
+                      const dice = porcentajeDelNombre(editConcepto.nombre)
+                      return dice !== null && porcentajeEditado !== null && Math.abs(dice - porcentajeEditado) > 0.001 ? (
+                        <p className="mt-2 flex items-center gap-1 text-xs font-medium text-amber-700">
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          El nombre dice {money(dice)} % y el porcentaje es {money(porcentajeEditado)} %: el cálculo usa el porcentaje.
+                        </p>
+                      ) : null
+                    })()}
+                  </div>
+                )}
+                {errorConcepto && <p className="mt-3 text-sm text-red-600">{errorConcepto}</p>}
+                <div className="mt-3 flex justify-end gap-2">
+                  {editConcepto.id !== 0 && (
+                    <Button variant="ghost" onClick={() => { setEditConcepto(conceptoVacio); setErrorConcepto('') }}>
+                      Cancelar
+                    </Button>
+                  )}
+                  <Button onClick={() => void guardarConcepto()} disabled={guardandoConcepto}>
+                    {editConcepto.id ? <CheckCircle2 className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                    {guardandoConcepto ? 'Guardando...' : editConcepto.id ? 'Guardar cambios' : 'Agregar concepto'}
                   </Button>
                 </div>
               </Card>
+            ) : (
+              <p className="text-sm text-neutral-500 lg:col-span-2">Los conceptos y sus porcentajes los crea y cambia el administrador.</p>
             )}
           </div>
         )}

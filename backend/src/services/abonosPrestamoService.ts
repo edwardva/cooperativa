@@ -95,7 +95,8 @@ export const ajustarGarantias = async (
   const propia = Number(prestamo.garantia_propia_usd);
   // El ahorro que puso como inicial queda bloqueado y también respalda la
   // deuda (03/12): el crédito es por el monto completo
-  const respaldoPropio = propia + Number(prestamo.inicial_ahorro_usd);
+  // También el aval de retiro del trabajador (04/12)
+  const respaldoPropio = propia + Number(prestamo.inicial_ahorro_usd) + Number(prestamo.aval_retiro_usd);
   const necesaria = saldado ? 0 : Math.max(0, redondear(Number(prestamo.saldo_capital_usd) - respaldoPropio));
   let sobra = redondear(prestamo.fiadores.reduce((a, f) => a + Number(f.monto_bloqueado_usd), 0) - necesaria);
 

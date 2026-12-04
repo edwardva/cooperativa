@@ -123,8 +123,15 @@ export const registrarEgreso = async (
     gastoTotalBs: number;
     descripcion: string;
     usuarioId: number;
+    /** Las facturas del gasto (04/12): si vienen, el gasto total es su suma */
+    facturas?: { numero: string; monto_bs: number }[];
   }
 ) => {
+  const facturas = (datos.facturas ?? []).map((f) => ({ numero: f.numero.trim(), monto_bs: redondear(f.monto_bs) }));
+  if (facturas.length > 0) {
+    if (facturas.some((f) => !(f.monto_bs > 0))) throw new BadRequestError('Cada factura debe tener su monto');
+    datos = { ...datos, gastoTotalBs: redondear(facturas.reduce((a, f) => a + f.monto_bs, 0)) };
+  }
   const concepto = await tx.fondoConcepto.findUnique({ where: { id: datos.conceptoId } });
   if (!concepto || concepto.tipo !== 'egreso' || !concepto.activo) {
     throw new BadRequestError('Elija un concepto de gasto activo');
@@ -177,6 +184,7 @@ export const registrarEgreso = async (
       gasto_total_bs: redondear(datos.gastoTotalBs),
       porcentaje,
       a_cargo_socio_bs: redondear(datos.gastoTotalBs - montoFondo),
+      ...(facturas.length > 0 ? { facturas } : {}),
       usuario_id: datos.usuarioId,
     },
     include: {

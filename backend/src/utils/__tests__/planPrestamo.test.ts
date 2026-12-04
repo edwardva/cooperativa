@@ -54,8 +54,21 @@ describe('tabla de préstamos', () => {
     // Mezclando: 200 de su bolsillo y 300 con ahorro
     const mixto = condicionesDelMonto(1000, { inicialEnEfectivoUsd: 200 });
     expect([mixto.inicial_usd, mixto.financiado_usd, mixto.cuota_capital_usd]).toEqual([500, 800, 33.33]);
-    // Lo que pase de la inicial no se descuenta
-    expect(condicionesDelMonto(1000, { inicialEnEfectivoUsd: 900 }).financiado_usd).toBe(500);
+    // De su bolsillo puede poner más que la inicial (04/12)
+    expect(condicionesDelMonto(1000, { inicialEnEfectivoUsd: 900 }).financiado_usd).toBe(100);
+  });
+
+  it('si paga de su bolsillo más que la inicial, el préstamo es por lo que queda (04/12)', () => {
+    // 150 con 20% de inicial (30): paga 50 y el préstamo queda en 100
+    const c = condicionesDelMonto(150, { inicialEnEfectivoUsd: 50 });
+    expect([c.inicial_usd, c.financiado_usd]).toEqual([30, 100]);
+    // Las cuotas son las de $100 en la tabla (5), no las de $150 (6)
+    expect(c.cuotas).toBe(5);
+    expect(c.cuota_capital_usd).toBe(20);
+    // Con la inicial justa, las cuotas son las del monto pedido
+    expect(condicionesDelMonto(150, { inicialEnEfectivoUsd: 30 }).cuotas).toBe(6);
+    // Pagarlo todo no es un préstamo
+    expect(() => condicionesDelMonto(150, { inicialEnEfectivoUsd: 150 })).toThrow(/no hace falta préstamo/);
   });
 
   it('las cuotas reparten el saldo que queda después de la inicial', () => {
