@@ -1030,6 +1030,17 @@ export default function ColectaPage() {
             setReversoDeSocio(true)
             setPestana('movimientos')
           }}
+          // El mismo carrito de abonos que usa la disposicion nueva (03/12)
+          abonoPrestamo={(p) => lineas[claveCobrable(p)]?.monto_usd ?? ''}
+          onAbonoPrestamo={(p, valor) =>
+            setLineas((prev) => {
+              const copia = { ...prev }
+              if (valor === '') delete copia[claveCobrable(p)]
+              else copia[claveCobrable(p)] = { semanas: 0, monto_usd: valor }
+              return copia
+            })
+          }
+          totalPrestamos={totalVoluntario}
           onCobrar={() => void cobrar()}
           cobrando={cobrando}
           puedeCobrar={puedeCobrar && !!paquete && !calculandoPaquete}
@@ -1663,8 +1674,50 @@ export default function ColectaPage() {
 
                               {marcado && (
                                 <div className="flex flex-wrap items-end gap-3">
+                                  {/* La cuota de hoy (capital + interes corrido + mora) es la
+                                  sugerencia; el socio puede abonar otro monto (03/12) */}
+                                  {prestamo.monto_sugerido_usd != null && (
+                                    <button
+                                      type="button"
+                                      onClick={() => cambiarMonto(prestamo, String(prestamo.monto_sugerido_usd))}
+                                      className="rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-700 hover:bg-neutral-50"
+                                      title="Capital de la cuota más el interés corrido hasta hoy"
+                                    >
+                                      Cuota de hoy ${money(prestamo.monto_sugerido_usd)}
+                                    </button>
+                                  )}
+                                  {/* Varias cuotas de una vez (03/12): un capital por
+                                  cuota, el interés y la mora una sola vez */}
+                                  {prestamo.monto_sugerido_usd != null &&
+                                    (prestamo.cuota_semanal_usd ?? 0) > 0 &&
+                                    [2, 3]
+                                      .filter((n) => (n - 1) * (prestamo.cuota_semanal_usd ?? 0) < (prestamo.saldo_capital_usd ?? 0))
+                                      .map((n) => {
+                                        const total =
+                                          Math.round(
+                                            (prestamo.monto_sugerido_usd! +
+                                              Math.min(
+                                                (n - 1) * (prestamo.cuota_semanal_usd ?? 0),
+                                                Math.max(
+                                                  0,
+                                                  (prestamo.saldo_capital_usd ?? 0) - (prestamo.cuota_semanal_usd ?? 0)
+                                                )
+                                              )) *
+                                              100
+                                          ) / 100
+                                        return (
+                                          <button
+                                            key={n}
+                                            type="button"
+                                            onClick={() => cambiarMonto(prestamo, String(total))}
+                                            className="rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-700 hover:bg-neutral-50"
+                                          >
+                                            {n} cuotas ${money(total)}
+                                          </button>
+                                        )
+                                      })}
                                   <label className="text-xs font-medium text-neutral-600">
-                                    <span className="mb-1 block">Abono USD</span>
+                                    <span className="mb-1 block">Abono USD (u otro monto)</span>
                                     <input
                                       type="number"
                                       step="0.01"

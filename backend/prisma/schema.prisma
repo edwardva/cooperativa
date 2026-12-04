@@ -788,6 +788,18 @@ model TipoPrestamo {
   tasa_mora_mensual    Decimal  @default(2.00) @db.Decimal(5, 2)
   plazo_maximo_semanas Int      @default(52)
   requiere_fiadores    Boolean  @default(true)
+  // Gastos medicos no tiene tope: se presta lo que el socio necesite (03/12).
+  // Por encima del ultimo tramo de la tabla se usan las condiciones de ese tramo.
+  sin_monto_maximo     Boolean  @default(false)
+  // Sin inicial (03/12): gastos medicos, divisas y efectivo. El prestamo lo
+  // cubre entero el ahorro del socio y, si no le alcanza, el de sus fiadores.
+  // Linea blanca si lleva inicial, porque es un producto.
+  sin_inicial          Boolean  @default(false)
+  // Prestamo en divisas (03/12): el respaldo sale SOLO de las cuentas de ahorro
+  // en divisas, del socio y de los fiadores. Las de bolivares no cuentan.
+  respaldo_divisas     Boolean  @default(false)
+  // Linea blanca no lleva fiadores (03/12): para eso da la inicial
+  permite_fiadores     Boolean  @default(true)
   // Moneda en que se otorga esta categoria. En el sistema actual es una
   // propiedad del TIPO ("linea blanca" se da en divisas, "efectivo" en
   // bolivares), lo que resuelve la duda de la reunion: divisa no es una

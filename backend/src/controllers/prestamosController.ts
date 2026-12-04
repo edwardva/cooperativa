@@ -18,9 +18,16 @@ import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '.
 import { exigirReversoDelDia } from '../utils/reversoDelDia';
 // `calcularMora` sólo se usa con los préstamos anteriores al cálculo nuevo
 import { calcularMora, distribuirAbono } from '../utils/amortizacion';
-import { ponerInteresAlDia, usaInteresDiario } from '../services/interesPrestamoService';
+import { ponerInteresAlDia, saldosAlDia, usaInteresDiario } from '../services/interesPrestamoService';
 import { ahorroLibre, bloquearAhorro, desbloquearAhorro } from '../services/garantiaPrestamoService';
-import { condicionesDelMonto, DIAS_POR_CUOTA, planDeCuotas, situacionDeAtraso } from '../utils/planPrestamo';
+import {
+  condicionesDelMonto,
+  DIAS_POR_CUOTA,
+  interesDelPeriodo,
+  interesMensualYDiario,
+  planDeCuotas,
+  situacionDeAtraso,
+} from '../utils/planPrestamo';
 import { fechaDia, hoyDia } from '../utils/fechaDia';
 import { resolverTasa } from '../services/tasaCambioService';
 import { diferencialDePrestamo } from '../services/diferencialCambiarioService';
@@ -44,6 +51,11 @@ const simularSchema = z.object({
   // El plazo sale de la tabla por monto: se acepta por compatibilidad y se ignora
   plazo_semanas: z.coerce.number().int().min(1).max(520).optional(),
   fecha_desembolso: z.string().optional(),
+  // Cómo se paga la inicial (03/12): lo de su bolsillo se descuenta del
+  // crédito, lo cubierto con ahorro no. Sin ellos se asume de su bolsillo.
+  inicial_ahorro_usd: z.coerce.number().min(0).optional(),
+  inicial_efectivo_usd: z.coerce.number().min(0).optional(),
+  inicial_efectivo_bs: z.coerce.number().min(0).optional(),
 });
 
 const fiadorSchema = z.object({
@@ -115,19 +127,43 @@ async function obtenerTasaActual(): Promise<number> {
   return tasa;
 }
 
-/** Correlativo anual: PR-2026-00001 */
+const ABIERTOS = ['solicitado', 'aprobado', 'activo', 'moroso'] as const;
+
+/** Préstamos de la misma categoría o de la misma moneda (03/12) */
+const mismaCategoriaOMoneda = (tipo: { id: number; moneda: 'BS' | 'USD' }): Prisma.PrestamoWhereInput => ({
+  OR: [{ tipo_prestamo_id: tipo.id }, { tipo_prestamo: { moneda: tipo.moneda } }],
+});
+
+const mensajeOtroAbierto = (
+  abierto: { numero_prestamo: string; tipo_prestamo: { nombre: string; moneda: 'BS' | 'USD' } },
+  tipo: { nombre: string; moneda: 'BS' | 'USD' }
+): string =>
+  `El socio ya tiene el préstamo ${abierto.numero_prestamo} de ${abierto.tipo_prestamo.nombre} sin saldar. ` +
+  (abierto.tipo_prestamo.nombre === tipo.nombre
+    ? 'No puede tener dos de la misma categoría.'
+    : `No puede tener dos préstamos en ${tipo.moneda === 'USD' ? 'divisas' : 'bolívares'} a la vez.`);
+
+/**
+ * Número del préstamo, que es el del pagaré (03/12): sigue la numeración del
+ * sistema actual, 6 dígitos correlativos (el último allá fue 081076).
+ *
+ * Mientras el sistema viejo siga dando números, el último que dio se guarda en
+ * el parámetro `prestamo_ultimo_numero_legacy`: se toma el mayor entre ese y
+ * el último de 6 dígitos que haya aquí, y se le suma uno. Los PR-2026-00001 de
+ * antes se quedan como están.
+ */
+const PARAMETRO_ULTIMO_NUMERO = 'prestamo_ultimo_numero_legacy';
+
 async function generarNumeroPrestamo(): Promise<string> {
-  const ano = new Date().getFullYear();
-  const prefijo = `PR-${ano}-`;
-
-  const ultimo = await prisma.prestamo.findFirst({
-    where: { numero_prestamo: { startsWith: prefijo } },
-    orderBy: { numero_prestamo: 'desc' },
-    select: { numero_prestamo: true },
-  });
-
-  const siguiente = ultimo ? parseInt(ultimo.numero_prestamo.slice(prefijo.length), 10) + 1 : 1;
-  return `${prefijo}${String(siguiente).padStart(5, '0')}`;
+  const [parametro, filas] = await Promise.all([
+    prisma.parametroSistema.findUnique({ where: { clave: PARAMETRO_ULTIMO_NUMERO }, select: { valor: true } }),
+    prisma.$queryRaw<Array<{ ultimo: number | null }>>`
+      SELECT MAX(CAST(numero_prestamo AS INTEGER)) AS ultimo
+      FROM prestamos WHERE numero_prestamo ~ '^[0-9]{6}$'`,
+  ]);
+  const delViejo = parseInt(parametro?.valor ?? '0', 10) || 0;
+  const deAqui = Number(filas[0]?.ultimo ?? 0);
+  return String(Math.max(delViejo, deAqui) + 1).padStart(6, '0');
 }
 
 /**
@@ -199,6 +235,55 @@ async function actualizarMoraYCuotas(prestamoId: number): Promise<number> {
 }
 
 /**
+ * Lo que corre hoy por día sobre el saldo (el interés del mes entre 30) y la
+ * próxima cuota con el interés que tendrá el día que vence (03/12).
+ *
+ * El interés nunca es un monto fijo: se calcula sobre el saldo deudor, así que
+ * cambia con cada abono y se va haciendo menor a medida que el saldo baja. La
+ * cuota "a pagar" es su capital más el interés corrido hasta ese día; si ya
+ * venció, el interés de hoy. Abonar más va al capital y abarata lo que sigue.
+ */
+function cuotaPorPagar(prestamo: {
+  id: number;
+  estado: string;
+  saldo_capital_usd: Prisma.Decimal;
+  saldo_interes_usd: Prisma.Decimal;
+  saldo_mora_usd: Prisma.Decimal;
+  tasa_interes_mensual: Prisma.Decimal;
+  interes_calculado_hasta: Date | null;
+  tasa_cambio_inicial: Prisma.Decimal;
+  plan_pagos: Array<{ numero_cuota: number; fecha_vencimiento: Date; monto_capital_usd: Prisma.Decimal; estado: string }>;
+}) {
+  if (!usaInteresDiario(prestamo) || !['activo', 'moroso'].includes(prestamo.estado)) return {};
+  const capital = Number(prestamo.saldo_capital_usd);
+  const tasa = Number(prestamo.tasa_interes_mensual);
+  const { mensual_usd, diario_usd } = interesMensualYDiario(capital, tasa);
+
+  const proxima = prestamo.plan_pagos.find((c) => c.estado !== 'pagada');
+  if (!proxima || capital <= 0) return { interes_mensual_usd: mensual_usd, interes_diario_usd: diario_usd };
+
+  const hoy = hoyDia();
+  const fecha = proxima.fecha_vencimiento > hoy ? proxima.fecha_vencimiento : hoy;
+  const interes = saldosAlDia(prestamo, fecha).saldo_interes_usd;
+  const capitalCuota = redondear(Math.min(Number(proxima.monto_capital_usd), capital));
+  const mora = Number(prestamo.saldo_mora_usd);
+  return {
+    interes_mensual_usd: mensual_usd,
+    interes_diario_usd: diario_usd,
+    proxima_cuota: {
+      numero: proxima.numero_cuota,
+      fecha_vencimiento: proxima.fecha_vencimiento,
+      capital_usd: capitalCuota,
+      interes_usd: interes,
+      mora_usd: mora,
+      total_usd: redondear(capitalCuota + interes + mora),
+      // Si se paga hoy: capital de la cuota más el interés corrido hasta hoy
+      total_hoy_usd: redondear(capitalCuota + saldosAlDia(prestamo).saldo_interes_usd + mora),
+    },
+  };
+}
+
+/**
  * El préstamo con todo lo que muestra la pantalla: fiadores, plan, abonos y el
  * resumen calculado. Lo devuelven la consulta, el alta y la aprobación, para
  * que las tres respondan lo mismo.
@@ -247,9 +332,16 @@ async function prestamoConResumen(id: number) {
       cuotas_pagadas: cuotasPagadas,
       cuotas_vencidas: cuotasVencidas,
       total_abonado_usd: redondear(totalAbonado),
+      // Monto deudor: lo que se financió, la suma del capital del plan. Es lo
+      // que va en la fila de entrega de la libreta y en el pagaré (03/12)
+      monto_deudor_usd:
+        prestamo.plan_pagos.length > 0
+          ? redondear(prestamo.plan_pagos.reduce((a, c) => a + Number(c.monto_capital_usd), 0))
+          : Number(prestamo.saldo_capital_usd),
       deuda_total_usd: redondear(
         Number(prestamo.saldo_capital_usd) + Number(prestamo.saldo_interes_usd) + Number(prestamo.saldo_mora_usd)
       ),
+      ...cuotaPorPagar(prestamo),
       avance_porcentaje:
         prestamo.plan_pagos.length > 0
           ? Math.round((cuotasPagadas / prestamo.plan_pagos.length) * 1000) / 10
@@ -278,10 +370,27 @@ async function entregarPrestamo(
   const { fechaEntrega, tasaCambio, tasaMensual, inicial } = opciones;
   const prestamo = await tx.prestamo.findUniqueOrThrow({
     where: { id: prestamoId },
-    include: { fiadores: true, tipo_prestamo: { select: { moneda: true, nombre: true } } },
+    include: {
+      fiadores: true,
+      tipo_prestamo: {
+        select: {
+          moneda: true,
+          nombre: true,
+          sin_monto_maximo: true,
+          sin_inicial: true,
+          respaldo_divisas: true,
+          permite_fiadores: true,
+        },
+      },
+    },
   });
   const monto = Number(prestamo.monto_original_usd);
-  const condiciones = condicionesDelMonto(monto);
+  const divisas = prestamo.tipo_prestamo.respaldo_divisas;
+  const sinInicial = prestamo.tipo_prestamo.sin_inicial;
+  const base = condicionesDelMonto(monto, {
+    sinMaximo: prestamo.tipo_prestamo.sin_monto_maximo,
+    sinInicial,
+  });
 
   // Un préstamo en divisas no lleva inicial en bolívares (01/12)
   if (prestamo.tipo_prestamo.moneda === 'USD' && inicial.efectivo_bs > 0) {
@@ -294,6 +403,7 @@ async function entregarPrestamo(
     inicial.efectivo_usd + (inicial.efectivo_bs > 0 ? inicial.efectivo_bs / tasaCambio : 0)
   );
   const cubierta = redondear(inicial.ahorro_usd + efectivoUsd);
+  const condiciones = base;
   if (cubierta + 0.009 < condiciones.inicial_usd) {
     throw new BadRequestError(
       `La inicial es $${condiciones.inicial_usd} (${condiciones.tramo.inicial_porcentaje}% de $${monto}) ` +
@@ -303,6 +413,9 @@ async function entregarPrestamo(
   // Se admite la diferencia del cambio a bolívares, pero un exceso grande suele
   // ser un monto mal tecleado: mejor avisar que guardarlo
   const tolerancia = Math.max(1, redondear(condiciones.inicial_usd * 0.01));
+  if (sinInicial && cubierta > 0) {
+    throw new BadRequestError(`${prestamo.tipo_prestamo.nombre} no lleva inicial: lo respalda completo el ahorro`);
+  }
   if (cubierta > condiciones.inicial_usd + tolerancia) {
     throw new BadRequestError(
       `Se están pagando $${cubierta} de inicial y corresponden $${condiciones.inicial_usd}. ` +
@@ -313,19 +426,29 @@ async function entregarPrestamo(
   const ahorroAplicado = Math.min(redondear(inicial.ahorro_usd), condiciones.inicial_usd);
   const efectivoAplicado = redondear(Math.min(efectivoUsd, condiciones.inicial_usd - ahorroAplicado));
 
-  // Del ahorro del socio se bloquea la parte de la inicial que paga con ahorro
-  // y, con lo que le quede, la garantía del saldo deudor. Los fiadores cubren
-  // lo que falte, y se van liberando a medida que paga.
-  const libre = await ahorroLibre(tx, prestamo.socio_id);
+  // Lo que se debe (03/12): el monto menos lo que puso de su bolsillo. La
+  // inicial cubierta con ahorro no se descuenta: ese ahorro queda bloqueado y
+  // el crédito es por el monto completo.
+  const financiado = redondear(monto - efectivoAplicado);
+  const cuotaCapital = redondear(financiado / condiciones.cuotas);
+
+  // Del ahorro del socio se bloquea la parte de la inicial que pone con ahorro
+  // y, con lo que le quede, la garantía del resto de la deuda. Los fiadores
+  // cubren lo que falte, y se van liberando a medida que paga. En línea blanca
+  // (sin fiadores) sólo se bloquea lo que pone de inicial: la inicial es la
+  // garantía, y no se toca el resto de su ahorro.
+  const libre = await ahorroLibre(tx, prestamo.socio_id, divisas);
   if (ahorroAplicado > libre + 0.009) {
     throw new BadRequestError(`El socio tiene $${libre} de ahorro libre y no alcanza para $${ahorroAplicado} de inicial`);
   }
-  const garantiaPropia = redondear(Math.max(0, Math.min(libre - ahorroAplicado, condiciones.financiado_usd)));
-  await bloquearAhorro(tx, prestamo.socio_id, redondear(ahorroAplicado + garantiaPropia), tasaCambio);
+  const garantiaPropia = prestamo.tipo_prestamo.permite_fiadores
+    ? redondear(Math.max(0, Math.min(libre - ahorroAplicado, financiado - ahorroAplicado)))
+    : 0;
+  await bloquearAhorro(tx, prestamo.socio_id, redondear(ahorroAplicado + garantiaPropia), tasaCambio, 'socio', divisas);
 
   for (const fiador of prestamo.fiadores) {
     if (Number(fiador.monto_bloqueado_usd) > 0) continue;
-    await bloquearAhorro(tx, fiador.socio_id, Number(fiador.monto_garantizado_usd), tasaCambio, 'fiador');
+    await bloquearAhorro(tx, fiador.socio_id, Number(fiador.monto_garantizado_usd), tasaCambio, 'fiador', divisas);
     await tx.fiador.update({
       where: { id: fiador.id },
       data: {
@@ -335,8 +458,8 @@ async function entregarPrestamo(
     });
   }
 
-  // Las cuotas reparten el saldo deudor que queda después de la inicial
-  const plan = planDeCuotas(condiciones.financiado_usd, condiciones.cuotas, tasaMensual, fechaEntrega);
+  // Las cuotas reparten lo que se debe
+  const plan = planDeCuotas(financiado, condiciones.cuotas, tasaMensual, fechaEntrega);
   await tx.planPago.createMany({
     data: plan.map((c) => ({
       prestamo_id: prestamoId,
@@ -361,6 +484,11 @@ async function entregarPrestamo(
       // Desde acá el interés corre por día sobre el saldo
       interes_calculado_hasta: fechaEntrega,
       inicial_usd: condiciones.inicial_usd,
+      // Se fija lo que se debe con la inicial ya pagada
+      saldo_capital_usd: financiado,
+      saldo_capital_bs: redondear(financiado * tasaCambio),
+      cuota_semanal_usd: cuotaCapital,
+      cuota_semanal_bs: redondear(cuotaCapital * tasaCambio),
       garantia_propia_usd: garantiaPropia,
       inicial_ahorro_usd: ahorroAplicado,
       inicial_efectivo_usd: efectivoAplicado,
@@ -399,9 +527,21 @@ export const simularPrestamo = async (req: Request, res: Response): Promise<void
     if (!tipo) throw new NotFoundError('Tipo de préstamo no encontrado');
     if (!tipo.estado) throw new BadRequestError('El tipo de préstamo está inactivo');
 
+    const tasaSimulacion = await obtenerTasaActual();
+    const { inicial_ahorro_usd, inicial_efectivo_usd, inicial_efectivo_bs } = validacion.data;
+    const dijoComoPaga =
+      inicial_ahorro_usd !== undefined || inicial_efectivo_usd !== undefined || inicial_efectivo_bs !== undefined;
+    const efectivoSimulado = dijoComoPaga
+      ? redondear((inicial_efectivo_usd ?? 0) + (inicial_efectivo_bs ?? 0) / tasaSimulacion)
+      : undefined;
+
     let condiciones;
     try {
-      condiciones = condicionesDelMonto(monto_usd);
+      condiciones = condicionesDelMonto(monto_usd, {
+        sinMaximo: tipo.sin_monto_maximo,
+        sinInicial: tipo.sin_inicial,
+        inicialEnEfectivoUsd: efectivoSimulado,
+      });
     } catch (e) {
       throw new BadRequestError(e instanceof Error ? e.message : 'Monto fuera de la tabla de préstamos');
     }
@@ -410,7 +550,7 @@ export const simularPrestamo = async (req: Request, res: Response): Promise<void
     const tasaMensual = Number(tipo.tasa_interes_mensual) || redondear(Number(tipo.tasa_interes_anual) / 12);
     // Las cuotas reparten el saldo que queda después de la inicial
     const plan = planDeCuotas(condiciones.financiado_usd, condiciones.cuotas, tasaMensual, fecha);
-    const tasaCambio = await obtenerTasaActual();
+    const tasaCambio = tasaSimulacion;
     const totalInteres = redondear(plan.reduce((a, c) => a + c.monto_interes_estimado_usd, 0));
 
     res.json({
@@ -429,11 +569,26 @@ export const simularPrestamo = async (req: Request, res: Response): Promise<void
         tasa_interes_mensual: tasaMensual,
         tasa_cambio: tasaCambio,
         requiere_fiadores: tipo.requiere_fiadores,
+        // Sin inicial: el ahorro respalda el 100% (03/12). En divisas, sólo
+        // el de las cuentas en divisas.
+        sin_inicial: tipo.sin_inicial,
+        respaldo_divisas: tipo.respaldo_divisas,
+        permite_fiadores: tipo.permite_fiadores,
+        // Interés del primer mes sobre el saldo deudor y lo que corre por día:
+        // el del mes entre 30 (03/12)
+        interes_mensual_usd: interesMensualYDiario(condiciones.financiado_usd, tasaMensual).mensual_usd,
+        interes_diario_usd: interesMensualYDiario(condiciones.financiado_usd, tasaMensual).diario_usd,
+        // Lo que se paga de interés en la primera cuota, a los 21 días: 21 veces
+        // el diario (03/12). Las siguientes pagan menos, porque el saldo baja.
+        interes_primera_cuota_usd: interesDelPeriodo(condiciones.financiado_usd, tasaMensual, DIAS_POR_CUOTA),
         // Estimado: el interés real depende del día en que se pague cada cuota
         total_interes_estimado_usd: totalInteres,
         saldo_deudor_usd: condiciones.financiado_usd,
-        // Inicial, saldo en cuotas e interés estimado
-        total_a_pagar_estimado_usd: redondear(monto_usd + totalInteres),
+        // Lo que paga en total: lo que se debe, el interés estimado y la
+        // inicial que pone de su bolsillo (la de ahorro no es un pago)
+        total_a_pagar_estimado_usd: redondear(
+          condiciones.financiado_usd + totalInteres + (monto_usd - condiciones.financiado_usd)
+        ),
         plan,
       },
     });
@@ -478,54 +633,66 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
     if (!tipo.estado) throw new BadRequestError('El tipo de préstamo está inactivo');
     // El plazo ya no se elige: la tabla dice cuántas cuotas van según el monto
 
-    // Confirmado: hasta un préstamo abierto por categoría (línea blanca, efectivo,
-    // gastos médicos). Lo que no puede es tener dos del mismo tipo.
+    // 03/12: no puede tener a la vez dos préstamos de la misma categoría NI de
+    // la misma moneda. Como mucho uno en bolívares y otro en divisas.
     const abierto = await prisma.prestamo.findFirst({
-      where: {
-        socio_id: datos.socio_id,
-        tipo_prestamo_id: datos.tipo_prestamo_id,
-        estado: { in: ['solicitado', 'aprobado', 'activo', 'moroso'] },
-      },
+      where: { socio_id: datos.socio_id, ...mismaCategoriaOMoneda(tipo), estado: { in: [...ABIERTOS] } },
+      include: { tipo_prestamo: { select: { nombre: true, moneda: true } } },
     });
-    if (abierto) {
-      throw new ConflictError(
-        `El socio ya tiene el préstamo ${abierto.numero_prestamo} de ${tipo.nombre} sin saldar: ` +
-          'se permite uno abierto por tipo'
-      );
+    if (abierto) throw new ConflictError(mensajeOtroAbierto(abierto, tipo));
+
+    if (!tipo.permite_fiadores && datos.fiadores.length > 0) {
+      throw new BadRequestError(`${tipo.nombre} no lleva fiadores: para eso se da la inicial`);
     }
 
     if (tipo.moneda === 'USD' && datos.inicial_efectivo_bs > 0) {
       throw new BadRequestError(`${tipo.nombre} es en divisas: la inicial no se paga en bolívares`);
     }
 
+    const fechaEntrega = fechaDia(datos.fecha_desembolso.slice(0, 10), 'La fecha de entrega');
+    const tasaCambio = await obtenerTasaActual();
+    const inicialEfectivoUsd = redondear(datos.inicial_efectivo_usd + datos.inicial_efectivo_bs / tasaCambio);
+
     // --- Condiciones de la tabla que pasó la cooperativa ---
     let condiciones;
     try {
-      condiciones = condicionesDelMonto(datos.monto_usd);
+      condiciones = condicionesDelMonto(datos.monto_usd, {
+        sinMaximo: tipo.sin_monto_maximo,
+        sinInicial: tipo.sin_inicial,
+        inicialEnEfectivoUsd: inicialEfectivoUsd,
+      });
     } catch (e) {
       throw new BadRequestError(e instanceof Error ? e.message : 'Monto fuera de la tabla de préstamos');
     }
     const tasaMensual = Number(tipo.tasa_interes_mensual) || redondear(Number(tipo.tasa_interes_anual) / 12);
 
     // --- ¿Va a la reunión? Sólo si su ahorro no cubre lo que va a deber ---
-    // Confirmado: los fiadores cubren la diferencia entre el saldo deudor (el
-    // monto menos la inicial) y el ahorro propio que le queda después de poner
-    // la parte de la inicial que paga con ahorro.
-    const ahorroPropio = await ahorroLibre(prisma, datos.socio_id);
+    // Lo que debe es el monto menos lo que puso de su bolsillo. Lo cubre su
+    // ahorro, también el que bloquea como inicial (03/12: ese ahorro no se
+    // descuenta, respalda), y lo que falte, los fiadores. Línea blanca no lleva
+    // fiadores ni va a la reunión: la respalda la inicial.
+    const divisas = tipo.respaldo_divisas;
+    if (tipo.sin_inicial && datos.inicial_ahorro_usd + datos.inicial_efectivo_usd + datos.inicial_efectivo_bs > 0) {
+      throw new BadRequestError(`${tipo.nombre} no lleva inicial: lo respalda completo el ahorro`);
+    }
+    const ahorroPropio = await ahorroLibre(prisma, datos.socio_id, divisas);
     const inicialConAhorro = Math.min(datos.inicial_ahorro_usd, condiciones.inicial_usd);
     if (inicialConAhorro > ahorroPropio + 0.009) {
       throw new BadRequestError(
         `El socio tiene $${ahorroPropio} de ahorro libre y no alcanza para poner $${inicialConAhorro} de inicial`
       );
     }
-    const ahorroDisponible = redondear(Math.max(0, ahorroPropio - inicialConAhorro));
-    const faltante = redondear(Math.max(0, condiciones.financiado_usd - ahorroDisponible));
+    const ahorroDisponible = redondear(Math.max(0, ahorroPropio));
+    const faltante = tipo.permite_fiadores
+      ? redondear(Math.max(0, condiciones.financiado_usd - ahorroDisponible))
+      : 0;
     const requiereAprobacion = faltante > 0;
     const garantizado = redondear(datos.fiadores.reduce((a, f) => a + f.monto_garantizado_usd, 0));
 
     if (requiereAprobacion && garantizado + 0.009 < faltante) {
       throw new BadRequestError(
-        `El socio va a deber $${condiciones.financiado_usd} y le quedan $${ahorroDisponible} de ahorro: ` +
+        `El socio va a deber $${condiciones.financiado_usd} y le quedan $${ahorroDisponible} de ahorro` +
+          `${divisas ? ' en divisas' : ''}: ` +
           `los fiadores deben cubrir los $${faltante} que faltan y suman $${garantizado}`
       );
     }
@@ -533,18 +700,16 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
       if (fiador.socio_id === datos.socio_id) {
         throw new BadRequestError('El socio no puede ser fiador de su propio préstamo');
       }
-      const libre = await ahorroLibre(prisma, fiador.socio_id);
+      const libre = await ahorroLibre(prisma, fiador.socio_id, divisas);
       if (libre + 0.009 < fiador.monto_garantizado_usd) {
         const s = await prisma.socio.findUnique({ where: { id: fiador.socio_id }, select: { codigo_socio: true } });
         throw new BadRequestError(
-          `El fiador ${s?.codigo_socio ?? fiador.socio_id} tiene $${libre} disponible ` +
+          `El fiador ${s?.codigo_socio ?? fiador.socio_id} tiene $${libre} disponible${divisas ? ' en divisas' : ''} ` +
             `y debe garantizar $${fiador.monto_garantizado_usd}`
         );
       }
     }
 
-    const fechaEntrega = fechaDia(datos.fecha_desembolso.slice(0, 10), 'La fecha de entrega');
-    const tasaCambio = await obtenerTasaActual();
     const numero = await generarNumeroPrestamo();
 
     const prestamo = await prisma.$transaction(async (tx) => {
@@ -554,17 +719,10 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
       await bloquearSocios(tx, [datos.socio_id, ...datos.fiadores.map((f) => f.socio_id)]);
 
       const otroAbierto = await tx.prestamo.findFirst({
-        where: {
-          socio_id: datos.socio_id,
-          tipo_prestamo_id: datos.tipo_prestamo_id,
-          estado: { in: ['solicitado', 'aprobado', 'activo', 'moroso'] },
-        },
+        where: { socio_id: datos.socio_id, ...mismaCategoriaOMoneda(tipo), estado: { in: [...ABIERTOS] } },
+        include: { tipo_prestamo: { select: { nombre: true, moneda: true } } },
       });
-      if (otroAbierto) {
-        throw new ConflictError(
-          `El socio ya tiene el préstamo ${otroAbierto.numero_prestamo} de ${tipo.nombre} sin saldar`
-        );
-      }
+      if (otroAbierto) throw new ConflictError(mensajeOtroAbierto(otroAbierto, tipo));
 
       const creado = await tx.prestamo.create({
         data: {
@@ -603,7 +761,7 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
       // Si la reunión no aprueba la solicitud, se libera al rechazarla.
       for (const [indice, fiador] of datos.fiadores.entries()) {
         const monto = redondear(fiador.monto_garantizado_usd);
-        await bloquearAhorro(tx, fiador.socio_id, monto, tasaCambio, 'fiador');
+        await bloquearAhorro(tx, fiador.socio_id, monto, tasaCambio, 'fiador', divisas);
         await tx.fiador.create({
           data: {
             prestamo_id: creado.id,
@@ -774,7 +932,10 @@ export const rechazarPrestamo = async (req: Request, res: Response): Promise<voi
 
     const tasaCambio = await obtenerTasaActual();
     await prisma.$transaction(async (tx) => {
-      const prestamo = await tx.prestamo.findUnique({ where: { id }, include: { fiadores: true } });
+      const prestamo = await tx.prestamo.findUnique({
+        where: { id },
+        include: { fiadores: true, tipo_prestamo: { select: { respaldo_divisas: true } } },
+      });
       if (!prestamo) throw new NotFoundError('Préstamo no encontrado');
       await bloquearSocios(tx, [prestamo.socio_id, ...prestamo.fiadores.map((f) => f.socio_id)]);
       const vigente = await tx.prestamo.findUniqueOrThrow({ where: { id }, select: { estado: true } });
@@ -785,7 +946,10 @@ export const rechazarPrestamo = async (req: Request, res: Response): Promise<voi
       const liberados: Array<{ socio_id: number; usd: number }> = [];
       for (const fiador of prestamo.fiadores) {
         const bloqueado = Number(fiador.monto_bloqueado_usd);
-        const usd = bloqueado > 0 ? await desbloquearAhorro(tx, fiador.socio_id, bloqueado, tasaCambio) : 0;
+        const usd =
+          bloqueado > 0
+            ? await desbloquearAhorro(tx, fiador.socio_id, bloqueado, tasaCambio, prestamo.tipo_prestamo.respaldo_divisas)
+            : 0;
         await tx.fiador.update({
           where: { id: fiador.id },
           data: { estado: 'liberado', monto_bloqueado_usd: 0, monto_bloqueado_bs: 0, fecha_liberacion: hoyDia() },
@@ -1209,6 +1373,8 @@ export const fichaFiador = async (req: Request, res: Response): Promise<void> =>
   try {
     const socioId = parseInt(String(req.params.socioId), 10);
     if (isNaN(socioId)) throw new BadRequestError('ID inválido');
+    // Para un préstamo en divisas sólo cuenta lo disponible en divisas (03/12)
+    const soloDivisas = req.query.solo_divisas === '1';
 
     const socio = await prisma.socio.findUnique({
       where: { id: socioId },
@@ -1281,8 +1447,11 @@ export const fichaFiador = async (req: Request, res: Response): Promise<void> =>
         saldo_bs: Number(c.saldo_bs),
         bloqueado_usd: redondear(bloqueado),
         disponible_usd: redondear(Math.max(0, saldo - bloqueado)),
+        // En un préstamo en divisas sólo se fía con la cuenta en divisas (03/12)
+        cuenta_para_respaldo: !soloDivisas || c.tipo_cuenta.moneda === 'usd',
       };
     });
+    const queRespaldan = cuentas.filter((c) => c.cuenta_para_respaldo);
 
     const { cuentas_ahorro: _cuentas, ...datos } = socio;
     res.json({
@@ -1295,10 +1464,10 @@ export const fichaFiador = async (req: Request, res: Response): Promise<void> =>
         },
         cuentas,
         totales: {
-          saldo_usd: redondear(cuentas.reduce((a, c) => a + c.saldo_usd, 0)),
-          bloqueado_usd: redondear(cuentas.reduce((a, c) => a + c.bloqueado_usd, 0)),
+          saldo_usd: redondear(queRespaldan.reduce((a, c) => a + c.saldo_usd, 0)),
+          bloqueado_usd: redondear(queRespaldan.reduce((a, c) => a + c.bloqueado_usd, 0)),
           // Lo mismo que se valida al registrarlo como fiador
-          disponible_usd: await ahorroLibre(prisma, socioId),
+          disponible_usd: await ahorroLibre(prisma, socioId, soloDivisas),
         },
         respalda_a: fianzas.map((f) => ({
           numero_prestamo: f.prestamo.numero_prestamo,

@@ -17,9 +17,19 @@ import { redondear } from './cobroSemanalService';
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
+/**
+ * Las cuentas que respaldan: todas, o sólo las de ahorro en divisas cuando el
+ * préstamo es en divisas (03/12: "lo respalda el 100% mi cuenta en divisas").
+ */
+const cuentasDeRespaldo = (socioId: number, soloDivisas: boolean): Prisma.CuentaAhorroWhereInput => ({
+  socio_id: socioId,
+  estado: true,
+  ...(soloDivisas ? { tipo_cuenta: { moneda: 'usd' as const } } : {}),
+});
+
 /** Ahorro que el socio puede usar: lo que tiene menos lo que ya está bloqueado */
-export const ahorroLibre = async (db: Db, socioId: number): Promise<number> => {
-  const cuentas = await db.cuentaAhorro.findMany({ where: { socio_id: socioId, estado: true } });
+export const ahorroLibre = async (db: Db, socioId: number, soloDivisas = false): Promise<number> => {
+  const cuentas = await db.cuentaAhorro.findMany({ where: cuentasDeRespaldo(socioId, soloDivisas) });
   return redondear(
     cuentas.reduce((a, c) => a + (Number(c.saldo_usd) - Number(c.monto_bloqueado_usd)), 0)
   );
@@ -30,13 +40,19 @@ export const desbloquearAhorro = async (
   db: Db,
   socioId: number,
   montoUsd: number,
-  tasaCambio: number
+  tasaCambio: number,
+  soloDivisas = false
 ): Promise<number> => {
   let porLiberar = redondear(montoUsd);
   if (porLiberar <= 0) return 0;
 
+  // Lo de un préstamo en divisas se libera de la cuenta en divisas, donde se bloqueó
   const cuentas = await db.cuentaAhorro.findMany({
-    where: { socio_id: socioId, monto_bloqueado_usd: { gt: 0 } },
+    where: {
+      socio_id: socioId,
+      monto_bloqueado_usd: { gt: 0 },
+      ...(soloDivisas ? { tipo_cuenta: { moneda: 'usd' as const } } : {}),
+    },
     orderBy: { monto_bloqueado_usd: 'desc' },
   });
   for (const cuenta of cuentas) {
@@ -63,13 +79,14 @@ export const bloquearAhorro = async (
   socioId: number,
   montoUsd: number,
   tasaCambio: number,
-  quien = 'socio'
+  quien = 'socio',
+  soloDivisas = false
 ): Promise<void> => {
   let porBloquear = redondear(montoUsd);
   if (porBloquear <= 0) return;
 
   const cuentas = await db.cuentaAhorro.findMany({
-    where: { socio_id: socioId, estado: true },
+    where: cuentasDeRespaldo(socioId, soloDivisas),
     orderBy: { saldo_usd: 'desc' },
   });
 
@@ -91,7 +108,7 @@ export const bloquearAhorro = async (
     const socio = await db.socio.findUnique({ where: { id: socioId }, select: { codigo_socio: true } });
     throw new BadRequestError(
       `El ${quien} ${socio?.codigo_socio ?? socioId} ya no tiene ahorro libre suficiente: ` +
-        `faltan $${porBloquear} por bloquear`
+        `faltan $${porBloquear} por bloquear${soloDivisas ? ' en su ahorro en divisas' : ''}`
     );
   }
 };

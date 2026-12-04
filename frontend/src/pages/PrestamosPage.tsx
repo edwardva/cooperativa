@@ -38,6 +38,7 @@ import { esReversableHoy } from '../utils/reversoDelDia'
 import { Badge } from '../components/ui/Badge'
 import { PrintableListado } from '../components/print/PrintableListado'
 import { PrintableLibretaPrestamo } from '../components/print/PrintableLibretaPrestamo'
+import { PrintablePagarePrestamo } from '../components/print/PrintablePagarePrestamo'
 import * as prestamosService from '../services/prestamosService'
 import * as sociosService from '../services/sociosService'
 import type {
@@ -62,6 +63,10 @@ const labelClass = 'block text-sm font-medium text-neutral-700'
 
 const money = (v: number | string | null | undefined): string =>
   Number(v ?? 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+// El interés diario es de céntimos: con 2 decimales $0,0667 se vería $0,07
+const money4 = (v: number | string | null | undefined): string =>
+  Number(v ?? 0).toLocaleString('es-VE', { minimumFractionDigits: 4, maximumFractionDigits: 4 })
 
 const VISTAS = [
   // Los que esperan la reunion de los martes
@@ -104,6 +109,8 @@ export default function PrestamosPage() {
   const [detalle, setDetalle] = useState<PrestamoDetalle | null>(null)
   /** Libreta del prestamo en vista previa: movimientos o encabezado del socio */
   const [libretaPrestamo, setLibretaPrestamo] = useState<'movimientos' | 'encabezado' | null>(null)
+  // Pagaré para imprimir: se abre solo al otorgar y desde la ficha (03/12)
+  const [pagare, setPagare] = useState<PrestamoDetalle | null>(null)
   const [cargandoDetalle, setCargandoDetalle] = useState(false)
 
   // --- Alta ---
@@ -117,8 +124,13 @@ export default function PrestamosPage() {
   // Inicial: con ahorro en divisas, en bolivares, o mezclando las dos
   const [inicialAhorro, setInicialAhorro] = useState('')
   const [inicialBs, setInicialBs] = useState('')
+  // La inicial de su bolsillo en dólares: se descuenta del préstamo (03/12)
+  const [inicialEfectivo, setInicialEfectivo] = useState('')
   const [simulacion, setSimulacion] = useState<Simulacion | null>(null)
-  const [fiadores, setFiadores] = useState<{ socio: Socio; monto: string }[]>([])
+  // Con lo que cada fiador tenía bloqueado y disponible al agregarlo (03/12)
+  const [fiadores, setFiadores] = useState<
+    { socio: Socio; monto: string; bloqueado_usd?: number; disponible_usd?: number }[]
+  >([])
   // Ficha del fiador en ventana: al buscarlo, antes de agregarlo, y para
   // volver a verla desde la lista (01/12)
   const [fichaFiador, setFichaFiador] = useState<{ socio: Socio; soloVer: boolean } | null>(null)
@@ -131,6 +143,7 @@ export default function PrestamosPage() {
   const [fechaEntrega, setFechaEntrega] = useState(hoyISO())
   const [aprobInicialAhorro, setAprobInicialAhorro] = useState('')
   const [aprobInicialBs, setAprobInicialBs] = useState('')
+  const [aprobInicialEfectivo, setAprobInicialEfectivo] = useState('')
 
   // --- Abono ---
   const [modalAbono, setModalAbono] = useState(false)
@@ -180,12 +193,22 @@ export default function PrestamosPage() {
       return
     }
 
+    // Cómo paga la inicial cambia lo que debe (03/12): lo de su bolsillo se
+    // descuenta del préstamo, lo cubierto con ahorro no
+    const escribioInicial = inicialAhorro !== '' || inicialEfectivo !== '' || inicialBs !== ''
     const t = window.setTimeout(async () => {
       try {
         const r = await prestamosService.simular({
           tipo_prestamo_id: Number(tipoId),
           monto_usd: m,
           fecha_desembolso: fechaDesembolso,
+          ...(escribioInicial
+            ? {
+                inicial_ahorro_usd: parseFloat(inicialAhorro) || 0,
+                inicial_efectivo_usd: parseFloat(inicialEfectivo) || 0,
+                inicial_efectivo_bs: parseFloat(inicialBs) || 0,
+              }
+            : {}),
         })
         if (r.success) {
           setSimulacion(r.data)
@@ -197,7 +220,7 @@ export default function PrestamosPage() {
       }
     }, 350)
     return () => window.clearTimeout(t)
-  }, [tipoId, monto, fechaDesembolso])
+  }, [tipoId, monto, fechaDesembolso, inicialAhorro, inicialEfectivo, inicialBs])
 
   /**
    * Por expediente primero, que es como se trabaja en la oficina (01/12); si
@@ -271,6 +294,7 @@ export default function PrestamosPage() {
     setSimulacion(null)
     setInicialAhorro('')
     setInicialBs('')
+    setInicialEfectivo('')
     setFiadores([])
     setErrorForm('')
     setModalNuevo(true)
@@ -307,8 +331,11 @@ export default function PrestamosPage() {
         fiadores: fiadores
           .filter((f) => parseFloat(f.monto) > 0)
           .map((f) => ({ socio_id: f.socio.id, monto_garantizado_usd: parseFloat(f.monto) })),
-        inicial_ahorro_usd: parseFloat(inicialAhorro) || 0,
-        inicial_efectivo_bs: tipoElegido?.moneda === 'USD' ? 0 : parseFloat(inicialBs) || 0,
+        inicial_ahorro_usd: sinInicial ? 0 : parseFloat(inicialAhorro) || 0,
+        inicial_efectivo_usd: sinInicial ? 0 : parseFloat(inicialEfectivo) || 0,
+        inicial_efectivo_bs: sinInicial || tipoElegido?.moneda === 'USD' ? 0 : parseFloat(inicialBs) || 0,
+        // Línea blanca no lleva fiadores
+        ...(tipoElegido?.permite_fiadores === false ? { fiadores: [] } : {}),
       })
       if (!r.success) throw new Error('No fue posible otorgar el prestamo')
       setModalNuevo(false)
@@ -319,6 +346,8 @@ export default function PrestamosPage() {
             'Se entrega cuando lo aprueben en la reunion.'
         )
       }
+      // Recien otorgado se muestra el pagare para imprimirlo y firmarlo (03/12)
+      if (r.data) setPagare(r.data)
       await cargar()
     } catch (err) {
       setErrorForm(getErrorMessage(err) || 'Error al otorgar el prestamo')
@@ -333,13 +362,15 @@ export default function PrestamosPage() {
     try {
       const r = await prestamosService.aprobarPrestamo(detalle.id, {
         fecha_entrega: fechaEntrega,
-        inicial_ahorro_usd: parseFloat(aprobInicialAhorro) || 0,
-        inicial_efectivo_bs: detalle.tipo_prestamo.moneda === 'USD' ? 0 : parseFloat(aprobInicialBs) || 0,
+        inicial_ahorro_usd: detalle.tipo_prestamo.sin_inicial ? 0 : parseFloat(aprobInicialAhorro) || 0,
+        inicial_efectivo_usd: detalle.tipo_prestamo.sin_inicial ? 0 : parseFloat(aprobInicialEfectivo) || 0,
+        inicial_efectivo_bs: detalle.tipo_prestamo.sin_inicial || detalle.tipo_prestamo.moneda === 'USD' ? 0 : parseFloat(aprobInicialBs) || 0,
       })
       if (!r.success) throw new Error('No fue posible aprobar el prestamo')
       setDetalle(r.data)
       setAprobInicialAhorro('')
       setAprobInicialBs('')
+      setAprobInicialEfectivo('')
       await cargar()
     } catch (err) {
       window.alert(getErrorMessage(err) || 'Error al aprobar el prestamo')
@@ -450,6 +481,13 @@ export default function PrestamosPage() {
   ])
 
   const tipoElegido = tipos.find((t) => t.id === Number(tipoId))
+  // Préstamo en divisas (03/12): sólo respaldan las cuentas en divisas
+  const enDivisas = !!tipoElegido?.respaldo_divisas
+  // Gastos médicos, divisas y efectivo no llevan inicial: los cubre el ahorro
+  const sinInicial = !!tipoElegido?.sin_inicial
+  useEffect(() => {
+    if (tipoElegido?.permite_fiadores === false) setFiadores([])
+  }, [tipoElegido?.permite_fiadores])
 
   return (
     <div className="space-y-5">
@@ -611,6 +649,10 @@ export default function PrestamosPage() {
         </div>
       </Card>
 
+      {pagare && (
+        <PrintablePagarePrestamo prestamo={pagare} vistaPrevia onCerrarVistaPrevia={() => setPagare(null)} />
+      )}
+
       {detalle && libretaPrestamo && (
         <PrintableLibretaPrestamo
           prestamo={detalle}
@@ -766,7 +808,7 @@ export default function PrestamosPage() {
                       Simulacion
                     </p>
                   </div>
-                  <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
+                  <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-5">
                     <div>
                       <p className="text-xs text-neutral-600">{simulacion.cuotas} cuotas de</p>
                       <p className="text-xl font-bold text-neutral-900">
@@ -774,17 +816,33 @@ export default function PrestamosPage() {
                       </p>
                       <p className="text-xs text-neutral-500">{money(simulacion.cuota_capital_bs)} Bs</p>
                     </div>
-                    <div>
-                      <p className="text-xs text-neutral-600">Inicial ({simulacion.inicial_porcentaje}%)</p>
-                      <p className="text-xl font-bold text-neutral-900">${money(simulacion.inicial_usd)}</p>
-                      <p className="text-xs text-neutral-500">{money(simulacion.inicial_bs)} Bs</p>
-                    </div>
+                    {/* Sin inicial: el 100% debe estar en el ahorro (03/12) */}
+                    {simulacion.sin_inicial ? (
+                      <div>
+                        <p className="text-xs text-neutral-600">
+                          {simulacion.respaldo_divisas ? 'Respaldo en divisas' : 'Respaldo con ahorro'}
+                        </p>
+                        <p className="text-xl font-bold text-neutral-900">${money(simulacion.monto_usd)}</p>
+                        <p className="text-xs text-neutral-500">el 100% del monto</p>
+                      </div>
+                    ) : (
+                      <div>
+                        <p className="text-xs text-neutral-600">Inicial ({simulacion.inicial_porcentaje}%)</p>
+                        <p className="text-xl font-bold text-neutral-900">${money(simulacion.inicial_usd)}</p>
+                        <p className="text-xs text-neutral-500">{money(simulacion.inicial_bs)} Bs</p>
+                      </div>
+                    )}
                     <div>
                       <p className="text-xs text-neutral-600">Interes estimado</p>
                       <p className="text-xl font-bold text-primary-700">
                         ${money(simulacion.total_interes_estimado_usd)}
                       </p>
                       <p className="text-xs text-neutral-500">depende del dia de pago</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-neutral-600">Interes diario</p>
+                      <p className="text-xl font-bold text-neutral-900">${money4(simulacion.interes_diario_usd)}</p>
+                      <p className="text-xs text-neutral-500">${money(simulacion.interes_mensual_usd)} al mes</p>
                     </div>
                     <div>
                       <p className="text-xs text-neutral-600">Vence</p>
@@ -795,37 +853,91 @@ export default function PrestamosPage() {
                       </p>
                     </div>
                   </div>
+                  {simulacion.interes_diario_usd != null && (
+                    <p className="mt-3 text-xs text-neutral-600">
+                      {simulacion.tasa_interes_mensual}% mensual sobre el saldo de $
+                      {money(simulacion.saldo_deudor_usd)} = ${money(simulacion.interes_mensual_usd)} al mes, entre 30
+                      dias = ${money4(simulacion.interes_diario_usd)} por dia. Baja a medida que se paga.
+                    </p>
+                  )}
+                  {simulacion.interes_primera_cuota_usd != null && (
+                    <p className="mt-1 text-xs text-neutral-800">
+                      <span className="font-semibold">Primera cuota, a los {simulacion.dias_por_cuota} dias:</span> $
+                      {money(simulacion.cuota_capital_usd)} de capital + ${money(simulacion.interes_primera_cuota_usd)} de
+                      interes ({simulacion.dias_por_cuota} × ${money4(simulacion.interes_diario_usd)}) ={' '}
+                      <span className="font-semibold">
+                        ${money(simulacion.cuota_capital_usd + simulacion.interes_primera_cuota_usd)}
+                      </span>
+                      . El interes de las siguientes es menor, porque se calcula sobre lo que se sigue debiendo.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Sin inicial: lo respalda el ahorro del socio o los fiadores */}
+              {simulacion?.sin_inicial && (
+                <div className="rounded-xl border border-neutral-200 p-4 text-xs text-neutral-600">
+                  <p className="font-semibold uppercase tracking-wide text-neutral-500">Sin inicial</p>
+                  <p className="mt-1">
+                    El 100% (${money(simulacion.monto_usd)}) lo respalda el ahorro
+                    {simulacion.respaldo_divisas ? ' en divisas' : ''} del socio, que queda bloqueado mientras el
+                    préstamo esté vigente. Si no le alcanza, la diferencia la cubren los fiadores con su ahorro
+                    {simulacion.respaldo_divisas ? ' en divisas' : ''}, cada uno con el monto que decida.
+                  </p>
                 </div>
               )}
 
               {/* Inicial: se paga al llevarse el producto */}
-              {simulacion && (
+              {simulacion && !simulacion.sin_inicial && (
                 <div className="rounded-xl border border-neutral-200 p-4">
                   <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
                     Inicial a pagar: ${money(simulacion.inicial_usd)}
                   </p>
-                  {/* Un préstamo en divisas no lleva la opción en bolívares (01/12) */}
-                  <p className="mt-1 text-xs text-neutral-600">
-                    {tipoElegido?.moneda === 'USD'
-                      ? 'Es un préstamo en divisas: la inicial se cubre con el ahorro en divisas, que queda bloqueado.'
-                      : 'Se cubre con el ahorro en divisas, que queda bloqueado, en bolivares, o mezclando las dos.'}
-                  </p>
-                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {/* Dos formas de pagarla, y no da lo mismo (03/12) */}
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-neutral-600">
+                    <li>
+                      <span className="font-medium">Con su ahorro:</span> ese ahorro queda bloqueado y el crédito es por
+                      el monto completo.
+                    </li>
+                    <li>
+                      <span className="font-medium">De su bolsillo:</span> se descuenta del préstamo y debe menos.
+                    </li>
+                  </ul>
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <label className={labelClass}>
                       <span className="mb-1.5 block">Con su ahorro (USD)</span>
                       <input type="number" min={0} step="0.01" value={inicialAhorro} onChange={(e) => setInicialAhorro(e.target.value)} className={controlClass} />
                     </label>
+                    <label className={labelClass}>
+                      <span className="mb-1.5 block">De su bolsillo (USD)</span>
+                      <input type="number" min={0} step="0.01" value={inicialEfectivo} onChange={(e) => setInicialEfectivo(e.target.value)} className={controlClass} />
+                    </label>
                     {tipoElegido?.moneda !== 'USD' && (
                       <label className={labelClass}>
-                        <span className="mb-1.5 block">En bolivares (Bs)</span>
+                        <span className="mb-1.5 block">De su bolsillo en bolivares (Bs)</span>
                         <input type="number" min={0} step="0.01" value={inicialBs} onChange={(e) => setInicialBs(e.target.value)} className={controlClass} />
                       </label>
                     )}
                   </div>
+                  {simulacion.saldo_deudor_usd != null && (
+                    <p className="mt-3 rounded-lg bg-neutral-50 px-3 py-2 text-sm text-neutral-800">
+                      Crédito: <span className="font-semibold">${money(simulacion.saldo_deudor_usd)}</span> en{' '}
+                      {simulacion.cuotas} cuotas de ${money(simulacion.cuota_capital_usd)}
+                      {simulacion.saldo_deudor_usd >= simulacion.monto_usd - 0.009
+                        ? ' (el monto completo)'
+                        : ` (el monto menos $${money(simulacion.monto_usd - simulacion.saldo_deudor_usd)} de su bolsillo)`}
+                      .
+                    </p>
+                  )}
                 </div>
               )}
 
-              {/* Fiadores */}
+              {/* Fiadores: línea blanca no lleva, la respalda la inicial (03/12) */}
+              {tipoElegido?.permite_fiadores === false ? (
+                <p className="rounded-lg bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
+                  {tipoElegido.nombre} no lleva fiadores: lo respalda la inicial.
+                </p>
+              ) : (
               <div>
                 <p className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">
                   <Users className="h-4 w-4" />
@@ -863,6 +975,19 @@ export default function PrestamosPage() {
                               {f.socio.apellido}, {f.socio.nombre}
                             </p>
                             <p className="text-xs text-neutral-500">{f.socio.codigo_socio}</p>
+                            {f.disponible_usd != null && (
+                              <p className="text-xs">
+                                <span className="text-amber-700">Bloqueado ${money(f.bloqueado_usd)}</span>
+                                {' · '}
+                                <span className="text-emerald-700">
+                                  Disponible ${money(f.disponible_usd)}
+                                  {enDivisas ? ' en divisas' : ''}
+                                </span>
+                                {parseFloat(f.monto) > (f.disponible_usd ?? 0) + 0.009 && (
+                                  <span className="ml-1 font-medium text-red-600">no le alcanza</span>
+                                )}
+                              </p>
+                            )}
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
@@ -935,6 +1060,7 @@ export default function PrestamosPage() {
                   </div>
                 )}
               </div>
+              )}
             </div>
 
             <div className="border-t border-neutral-200 px-6 py-4">
@@ -977,6 +1103,12 @@ export default function PrestamosPage() {
                 )}
               </div>
               <div className="flex items-center gap-2">
+                {detalle && (
+                  <Button size="sm" variant="outline" onClick={() => setPagare(detalle)}>
+                    <Printer className="h-4 w-4" />
+                    Pagaré
+                  </Button>
+                )}
                 {/* Actualizar Libreta y Encabezado Libreta del sistema actual */}
                 {detalle && detalle.estado !== 'solicitado' && (
                   <>
@@ -1012,9 +1144,18 @@ export default function PrestamosPage() {
             {detalle && (
               <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5" onKeyDown={alEnter}>
                 {/* Saldos */}
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
                   {[
-                    { label: 'Capital', valor: detalle.saldo_capital_usd, color: 'text-neutral-900' },
+                    // Lo que se financió (el monto menos la inicial): es el que
+                    // va en la fila de entrega de la libreta (03/12)
+                    {
+                      label: 'Monto deudor',
+                      valor:
+                        detalle.resumen.monto_deudor_usd ??
+                        Number(detalle.monto_original_usd) - Number(detalle.inicial_usd ?? 0),
+                      color: 'text-neutral-900',
+                    },
+                    { label: 'Saldo deudor', valor: detalle.saldo_capital_usd, color: 'text-neutral-900' },
                     { label: 'Interes', valor: detalle.saldo_interes_usd, color: 'text-neutral-900' },
                     { label: 'Mora', valor: detalle.saldo_mora_usd, color: 'text-rose-600' },
                     { label: 'Deuda total', valor: detalle.resumen.deuda_total_usd, color: 'text-primary-700' },
@@ -1025,6 +1166,30 @@ export default function PrestamosPage() {
                     </div>
                   ))}
                 </div>
+                {detalle.resumen.interes_diario_usd != null && (
+                  <p className="-mt-2 text-xs text-neutral-600">
+                    Interes que corre hoy: {Number(detalle.tasa_interes_mensual ?? 0)}% mensual sobre $
+                    {money(detalle.saldo_capital_usd)} = ${money(detalle.resumen.interes_mensual_usd)} al mes, entre 30
+                    dias = <span className="font-semibold">${money4(detalle.resumen.interes_diario_usd)} por dia</span>.
+                  </p>
+                )}
+                {detalle.resumen.proxima_cuota && (
+                  <div className="rounded-lg border border-primary-200 bg-primary-50/50 px-4 py-3 text-sm">
+                    <p className="font-semibold text-neutral-900">
+                      Cuota {detalle.resumen.proxima_cuota.numero}, vence el{' '}
+                      {formatearFecha(detalle.resumen.proxima_cuota.fecha_vencimiento)}: $
+                      {money(detalle.resumen.proxima_cuota.total_usd)}
+                    </p>
+                    <p className="mt-0.5 text-xs text-neutral-600">
+                      ${money(detalle.resumen.proxima_cuota.capital_usd)} de capital + $
+                      {money(detalle.resumen.proxima_cuota.interes_usd)} de interes a esa fecha
+                      {detalle.resumen.proxima_cuota.mora_usd > 0 &&
+                        ` + $${money(detalle.resumen.proxima_cuota.mora_usd)} de mora`}
+                      . El interes no es fijo: se calcula por dia sobre el saldo, asi que si paga antes, o abona mas de la
+                      cuota, paga menos.
+                    </p>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-4 rounded-lg border border-neutral-200 px-4 py-3">
                   <div className="flex-1">
@@ -1052,8 +1217,11 @@ export default function PrestamosPage() {
                   <div className="rounded-xl border-2 border-amber-200 bg-amber-50/60 p-4">
                     <p className="text-sm font-semibold text-amber-900">Espera la reunion de los martes</p>
                     <p className="mt-1 text-xs text-amber-800">
-                      Al aprobarlo se entrega: se cobra la inicial de ${money(detalle.inicial_usd ?? 0)}, se bloquea el
-                      ahorro del socio y queda el plan de {detalle.cantidad_cuotas ?? 0} cuotas. Lo que respalda cada
+                      Al aprobarlo se entrega:{' '}
+                      {detalle.tipo_prestamo.sin_inicial
+                        ? 'no lleva inicial,'
+                        : `se cobra la inicial de $${money(detalle.inicial_usd ?? 0)},`}{' '}
+                      se bloquea el ahorro del socio y queda el plan de {detalle.cantidad_cuotas ?? 0} cuotas. Lo que respalda cada
                       fiador ya está bloqueado en su cuenta; si no se aprueba, al rechazarla se les libera.
                     </p>
                     <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1061,11 +1229,19 @@ export default function PrestamosPage() {
                         <span className="mb-1.5 block">Fecha de entrega</span>
                         <input type="date" value={fechaEntrega} onChange={(e) => setFechaEntrega(e.target.value)} className={controlClass} />
                       </label>
-                      <label className={labelClass}>
-                        <span className="mb-1.5 block">Inicial con ahorro (USD)</span>
-                        <input type="number" min={0} step="0.01" value={aprobInicialAhorro} onChange={(e) => setAprobInicialAhorro(e.target.value)} className={controlClass} />
-                      </label>
-                      {detalle.tipo_prestamo.moneda !== 'USD' && (
+                      {!detalle.tipo_prestamo.sin_inicial && (
+                        <label className={labelClass}>
+                          <span className="mb-1.5 block">Inicial con ahorro (USD)</span>
+                          <input type="number" min={0} step="0.01" value={aprobInicialAhorro} onChange={(e) => setAprobInicialAhorro(e.target.value)} className={controlClass} />
+                        </label>
+                      )}
+                      {!detalle.tipo_prestamo.sin_inicial && (
+                        <label className={labelClass}>
+                          <span className="mb-1.5 block">Inicial de su bolsillo (USD)</span>
+                          <input type="number" min={0} step="0.01" value={aprobInicialEfectivo} onChange={(e) => setAprobInicialEfectivo(e.target.value)} className={controlClass} />
+                        </label>
+                      )}
+                      {!detalle.tipo_prestamo.sin_inicial && detalle.tipo_prestamo.moneda !== 'USD' && (
                         <label className={labelClass}>
                           <span className="mb-1.5 block">Inicial en bolivares (Bs)</span>
                           <input type="number" min={0} step="0.01" value={aprobInicialBs} onChange={(e) => setAprobInicialBs(e.target.value)} className={controlClass} />
@@ -1102,13 +1278,19 @@ export default function PrestamosPage() {
                             {f.orden ?? 1}° · {f.socio.apellido}, {f.socio.nombre} · {f.socio.codigo_socio}
                           </span>
                           <span className="flex items-center gap-2">
-                            <span className="text-neutral-600">
-                              ${money(f.monto_bloqueado_usd)} de ${money(f.monto_garantizado_usd)}
-                            </span>
+                            {/* "Liberado" no se entendía (03/12): se dice qué pasó con su ahorro */}
                             {f.estado === 'liberado' ? (
-                              <Badge variant="success">Liberado</Badge>
+                              <>
+                                <span className="text-neutral-600">respaldó ${money(f.monto_garantizado_usd)}</span>
+                                <Badge variant="success">Ya no es fiador: su ahorro quedó libre</Badge>
+                              </>
                             ) : (
-                              <Badge variant="warning">Bloqueado</Badge>
+                              <>
+                                <span className="text-neutral-600">
+                                  ${money(f.monto_bloqueado_usd)} bloqueado de ${money(f.monto_garantizado_usd)} que respalda
+                                </span>
+                                <Badge variant="warning">Respaldando</Badge>
+                              </>
                             )}
                           </span>
                         </div>
@@ -1256,6 +1438,7 @@ export default function PrestamosPage() {
               <label className={labelClass}>
                 <span className="mb-1.5 block">Monto a abonar (USD)</span>
                 <input
+                  id="monto-abono-prestamo"
                   type="number"
                   step="0.01"
                   min={0}
@@ -1267,14 +1450,24 @@ export default function PrestamosPage() {
                 />
               </label>
 
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setMontoAbono(String(detalle.cuota_semanal_usd))}
-                >
-                  Una cuota (${money(detalle.cuota_semanal_usd)})
-                </Button>
+              <div className="flex flex-wrap gap-2">
+                {/* Una o varias cuotas (03/12): el capital de cada una más el
+                interés corrido hasta hoy y la mora, que se pagan una sola vez */}
+                {[1, 2, 3].map((n) => {
+                  const capital = Math.min(n * Number(detalle.cuota_semanal_usd), Number(detalle.saldo_capital_usd))
+                  const total =
+                    Math.round(
+                      (capital + Number(detalle.saldo_interes_usd) + Number(detalle.saldo_mora_usd)) * 100
+                    ) / 100
+                  // Si con menos cuotas ya se salda, no se ofrecen más
+                  if (n > 1 && (n - 1) * Number(detalle.cuota_semanal_usd) >= Number(detalle.saldo_capital_usd))
+                    return null
+                  return (
+                    <Button key={n} variant="outline" size="sm" onClick={() => setMontoAbono(String(total))}>
+                      {n === 1 ? 'Una cuota' : `${n} cuotas`} (${money(total)})
+                    </Button>
+                  )
+                })}
                 <Button
                   variant="outline"
                   size="sm"
@@ -1282,11 +1475,23 @@ export default function PrestamosPage() {
                 >
                   Saldar todo
                 </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setMontoAbono('')
+                    document.getElementById('monto-abono-prestamo')?.focus()
+                  }}
+                >
+                  Otro monto
+                </Button>
               </div>
 
               <p className="flex items-start gap-2 rounded-lg bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
                 <TrendingDown className="mt-0.5 h-4 w-4 flex-shrink-0" />
-                Se aplica en orden: primero mora, luego interes y por ultimo capital.
+                Puede abonar varias cuotas u otro monto, por ejemplo redondear la cuota hacia arriba. Se aplica en orden: primero
+                mora, luego interes y el resto al capital, asi que lo que pase de la cuota baja el saldo y el interes
+                que sigue.
               </p>
             </div>
 
@@ -1308,9 +1513,10 @@ export default function PrestamosPage() {
         <FichaFiador
           socioId={fichaFiador.socio.id}
           soloVer={fichaFiador.soloVer}
+          soloDivisas={enDivisas}
           onCerrar={() => setFichaFiador(null)}
-          onAgregar={(montoFiador) => {
-            setFiadores((prev) => [...prev, { socio: fichaFiador.socio, monto: montoFiador }])
+          onAgregar={(montoFiador, saldos) => {
+            setFiadores((prev) => [...prev, { socio: fichaFiador.socio, monto: montoFiador, ...saldos }])
             setCedulaFiador('')
             setFichaFiador(null)
           }}

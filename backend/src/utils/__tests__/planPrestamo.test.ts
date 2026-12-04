@@ -4,6 +4,7 @@ import {
   condicionesDelMonto,
   interesAcumulado,
   interesDelPeriodo,
+  interesMensualYDiario,
   planDeCuotas,
   situacionDeAtraso,
   TABLA_PRESTAMOS,
@@ -29,6 +30,34 @@ describe('tabla de préstamos', () => {
     expect(() => condicionesDelMonto(2500)).toThrow(/fuera de la tabla/);
   });
 
+  it('gastos médicos no tiene tope: por encima de la tabla usa el último tramo', () => {
+    // Confirmado 03/12: se presta lo que el socio necesite
+    const c = condicionesDelMonto(5000, { sinMaximo: true });
+    expect([c.cuotas, c.inicial_usd, c.financiado_usd, c.cuota_capital_usd]).toEqual([30, 2500, 2500, 83.33]);
+    expect(condicionesDelMonto(300, { sinMaximo: true }).cuotas).toBe(8);
+    expect(() => condicionesDelMonto(4, { sinMaximo: true })).toThrow(/mínimo es \$5/);
+  });
+
+  it('el préstamo en divisas no lleva inicial: las cuotas reparten el monto entero', () => {
+    const c = condicionesDelMonto(1000, { sinInicial: true });
+    expect([c.inicial_usd, c.financiado_usd, c.cuotas, c.cuota_capital_usd, c.tramo.inicial_porcentaje]).toEqual([
+      0, 1000, 24, 41.67, 0,
+    ]);
+    // La tabla compartida no se toca
+    expect(TABLA_PRESTAMOS.find((t) => t.hasta === 1000)?.inicial_porcentaje).toBe(50);
+  });
+
+  it('la inicial cubierta con ahorro no se descuenta: el crédito es por el monto completo', () => {
+    // 1.000 con 500 de inicial: de su bolsillo debe 500; con su ahorro debe 1.000
+    expect(condicionesDelMonto(1000, { inicialEnEfectivoUsd: 500 }).financiado_usd).toBe(500);
+    expect(condicionesDelMonto(1000, { inicialEnEfectivoUsd: 0 }).financiado_usd).toBe(1000);
+    // Mezclando: 200 de su bolsillo y 300 con ahorro
+    const mixto = condicionesDelMonto(1000, { inicialEnEfectivoUsd: 200 });
+    expect([mixto.inicial_usd, mixto.financiado_usd, mixto.cuota_capital_usd]).toEqual([500, 800, 33.33]);
+    // Lo que pase de la inicial no se descuenta
+    expect(condicionesDelMonto(1000, { inicialEnEfectivoUsd: 900 }).financiado_usd).toBe(500);
+  });
+
   it('las cuotas reparten el saldo que queda después de la inicial', () => {
     // Confirmado: 1.000 son 500 de inicial y 500 en 24 cuotas
     const mil = condicionesDelMonto(1000);
@@ -42,6 +71,15 @@ describe('tabla de préstamos', () => {
       const c = condicionesDelMonto(tramo.hasta);
       expect(Math.round((c.inicial_usd + c.financiado_usd) * 100) / 100).toBe(tramo.hasta);
     }
+  });
+});
+
+describe('interés del mes y del día', () => {
+  it('el ejemplo de la cooperativa: $200 al 1% son $2 al mes y $0,0667 por día', () => {
+    expect(interesMensualYDiario(200, 1)).toEqual({ mensual_usd: 2, diario_usd: 0.0667 });
+    // Siempre entre 30, y 30 días de interés son el mes
+    expect(interesDelPeriodo(200, 1, 30)).toBe(2);
+    expect(interesMensualYDiario(0, 1)).toEqual({ mensual_usd: 0, diario_usd: 0 });
   });
 });
 

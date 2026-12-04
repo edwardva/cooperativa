@@ -85,6 +85,11 @@ interface Props {
 
   /** Lleva a los movimientos del dia, que es donde se reversa */
   onReverso: () => void
+  /** Abono a cada préstamo (03/12): lo escrito y cómo cambiarlo */
+  abonoPrestamo: (p: Cobrable) => string
+  onAbonoPrestamo: (p: Cobrable, valor: string) => void
+  /** Suma de los abonos a préstamo, en dólares */
+  totalPrestamos: number
   onCobrar: () => void
   cobrando: boolean
   puedeCobrar: boolean
@@ -185,7 +190,7 @@ export const ColectaClasica = ({
   adicionalAhorro, onAdicionalAhorro,
   paquete, tasa, totalUsd, totalBs,
   onLibreta, imprimiendoLibreta,
-  onReverso, onCobrar, cobrando, puedeCobrar,
+  onReverso, abonoPrestamo, onAbonoPrestamo, totalPrestamos, onCobrar, cobrando, puedeCobrar,
 }: Props) => {
   // Ventanita con los ultimos movimientos de lo que se clica (09/11)
   const [historial, setHistorial] = useState<ConsultaHistorial | null>(null)
@@ -417,11 +422,13 @@ export const ColectaClasica = ({
                 <Th right>Monto$</Th>
                 <Th right>Abo$</Th>
                 <Th right>Saldo$</Th>
+                {/* Cobrar el préstamo desde la colecta (03/12) */}
+                <Th right>Abonar $</Th>
               </tr>
             </thead>
             <tbody>
               {prestamos.length === 0 ? (
-                <Vacio columnas={7} />
+                <Vacio columnas={8} />
               ) : (
                 prestamos.map((p: Cobrable) => (
                   <tr key={p.referencia_id} className="odd:bg-neutral-50/60">
@@ -436,6 +443,31 @@ export const ColectaClasica = ({
                     <Td right>{money(p.monto_original_usd)}</Td>
                     <Td right>{money(p.abonado_usd)}</Td>
                     <Td right>{money(p.saldo_usd)}</Td>
+                    <td className="px-2 py-1 text-right">
+                      <div className="flex items-center justify-end gap-1">
+                        {/* La cuota de hoy: capital + interés corrido + mora */}
+                        {p.monto_sugerido_usd != null && p.monto_sugerido_usd > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => onAbonoPrestamo(p, String(p.monto_sugerido_usd))}
+                            title="Cuota de hoy: capital de la cuota más el interés corrido y la mora"
+                            className="rounded border border-neutral-300 px-1.5 py-0.5 text-[11px] text-neutral-700 hover:bg-neutral-100"
+                          >
+                            Cuota {money(p.monto_sugerido_usd)}
+                          </button>
+                        )}
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={abonoPrestamo(p)}
+                          onChange={(e) => onAbonoPrestamo(p, e.target.value)}
+                          aria-label={`Abono al préstamo ${p.numero_pagare ?? p.titulo}`}
+                          placeholder="otro monto"
+                          className="w-24 rounded border border-neutral-300 px-2 py-0.5 text-right text-xs tabular-nums outline-none focus:border-primary-500"
+                        />
+                      </div>
+                    </td>
                   </tr>
                 ))
               )}
@@ -626,6 +658,22 @@ export const ColectaClasica = ({
               <Td right>{money(porSemanaDe('salud'))}</Td>
               <Td right>{money(totalDe('salud'))}</Td>
             </tr>
+            {prestamos.length > 0 && (
+              <tr>
+                <Td>
+                  <span className="font-semibold">Préstamos:</span>
+                </Td>
+                <Td>
+                  <span className="text-xs text-neutral-500">
+                    {semanas === 0
+                      ? 'Solo se cobra lo abonado: sin semanas ni servicios'
+                      : 'Para cobrar sólo el préstamo, ponga 0 semanas'}
+                  </span>
+                </Td>
+                <Td right> </Td>
+                <Td right>{money(totalPrestamos)}</Td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>

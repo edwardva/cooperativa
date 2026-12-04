@@ -24,21 +24,24 @@ interface Props {
   /** Lo que falta cubrir con fiadores, como referencia */
   faltaCubrir?: number | null
   soloVer?: boolean
-  onAgregar?: (monto: string) => void
+  /** Préstamo en divisas: sólo cuenta lo disponible en la cuenta en divisas */
+  soloDivisas?: boolean
+  /** Con el monto, lo que tiene bloqueado y disponible para mostrarlo en la lista */
+  onAgregar?: (monto: string, saldos: { bloqueado_usd: number; disponible_usd: number }) => void
   onCerrar: () => void
 }
 
-export function FichaFiador({ socioId, montoInicial = '', faltaCubrir, soloVer, onAgregar, onCerrar }: Props) {
+export function FichaFiador({ socioId, montoInicial = '', faltaCubrir, soloVer, soloDivisas = false, onAgregar, onCerrar }: Props) {
   const [ficha, setFicha] = useState<Ficha | null>(null)
   const [error, setError] = useState('')
   const [monto, setMonto] = useState(montoInicial)
 
   useEffect(() => {
     prestamosService
-      .obtenerFichaFiador(socioId)
+      .obtenerFichaFiador(socioId, soloDivisas)
       .then((r) => setFicha(r.data))
       .catch((err) => setError(getErrorMessage(err) || 'No se pudo consultar al fiador'))
-  }, [socioId])
+  }, [socioId, soloDivisas])
 
   const disponible = ficha?.totales.disponible_usd ?? 0
   const montoNum = parseFloat(monto) || 0
@@ -112,7 +115,11 @@ export function FichaFiador({ socioId, montoInicial = '', faltaCubrir, soloVer, 
                       </tr>
                     )}
                     {ficha.cuentas.map((c) => (
-                      <tr key={c.id}>
+                      <tr
+                        key={c.id}
+                        className={c.cuenta_para_respaldo === false ? 'text-neutral-400 opacity-60' : undefined}
+                        title={c.cuenta_para_respaldo === false ? 'En un préstamo en divisas no respalda' : undefined}
+                      >
                         <td className="px-3 py-2 font-mono">{c.numero_cuenta}</td>
                         <td className="px-3 py-2">
                           {c.tipo}
@@ -130,7 +137,7 @@ export function FichaFiador({ socioId, montoInicial = '', faltaCubrir, soloVer, 
                   </tbody>
                   <tfoot className="bg-neutral-50 font-semibold">
                     <tr>
-                      <td className="px-3 py-2" colSpan={2}>Total</td>
+                      <td className="px-3 py-2" colSpan={2}>{soloDivisas ? 'Total en divisas' : 'Total'}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{money(ficha.totales.saldo_usd)}</td>
                       <td className="px-3 py-2 text-right tabular-nums text-amber-700">{money(ficha.totales.bloqueado_usd)}</td>
                       <td className="px-3 py-2 text-right tabular-nums text-emerald-700">{money(ficha.totales.disponible_usd)}</td>
@@ -138,6 +145,18 @@ export function FichaFiador({ socioId, montoInicial = '', faltaCubrir, soloVer, 
                   </tfoot>
                 </table>
               </div>
+              {soloDivisas && (
+                <p className="mt-2 text-xs text-neutral-600">
+                  Es un préstamo en divisas: sólo puede fiar con su cuenta de ahorro en divisas. Las cuentas en bolívares
+                  se muestran apagadas y no cuentan.
+                </p>
+              )}
+              {/* Cuánto tiene bloqueado y cuánto le queda para fiar (03/12) */}
+              <p className="mt-2 rounded-lg bg-neutral-50 px-3 py-2 text-sm text-neutral-800">
+                Tiene <span className="font-semibold text-amber-700">${money(ficha.totales.bloqueado_usd)} bloqueado</span> y{' '}
+                <span className="font-semibold text-emerald-700">${money(ficha.totales.disponible_usd)} disponible</span>
+                {soloDivisas ? ' en divisas' : ''} para fiar.
+              </p>
             </div>
 
             {/* Por qué tiene dinero bloqueado */}
@@ -180,7 +199,12 @@ export function FichaFiador({ socioId, montoInicial = '', faltaCubrir, soloVer, 
                   />
                 </label>
                 <p className="mt-1.5 text-xs text-neutral-600">
-                  Tiene ${money(disponible)} disponible.
+                  Tiene ${money(disponible)} disponible{soloDivisas ? ' en su ahorro en divisas' : ''}.
+                  {montoNum > 0 &&
+                    !excede &&
+                    ` Al fiar $${money(montoNum)} le quedan $${money(disponible - montoNum)} disponibles y $${money(
+                      (ficha?.totales.bloqueado_usd ?? 0) + montoNum
+                    )} bloqueados.`}
                   {faltaCubrir != null && faltaCubrir > 0 && ` Falta cubrir $${money(faltaCubrir)} con fiadores.`} No tiene que
                   respaldar todo lo que tiene; si no alcanza, agregue otro fiador.
                 </p>
@@ -197,7 +221,13 @@ export function FichaFiador({ socioId, montoInicial = '', faltaCubrir, soloVer, 
           {!soloVer && (
             <Button
               disabled={!ficha || ficha.socio.estado !== 'activo' || montoNum <= 0 || excede}
-              onClick={() => onAgregar?.(monto)}
+              onClick={() =>
+                ficha &&
+                onAgregar?.(monto, {
+                  bloqueado_usd: ficha.totales.bloqueado_usd,
+                  disponible_usd: ficha.totales.disponible_usd,
+                })
+              }
             >
               Agregar fiador
             </Button>
