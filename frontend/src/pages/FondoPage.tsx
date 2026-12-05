@@ -54,9 +54,9 @@ const porcentajeDelNombre = (nombre: string): number | null => {
   return m?.[1] ? Number(m[1].replace(',', '.')) : null
 }
 
-/** "N° 123: Bs 1.000,00 · Bs 500,00" para el comprobante (04/12) */
-const textoFacturas = (fs: { numero: string; monto_bs: number }[]) =>
-  fs.map((f) => `${f.numero ? `N° ${f.numero}: ` : ''}Bs ${money(f.monto_bs)}`).join(' · ')
+/** Suma de una columna de los ítems de un aporte */
+const sumar = (ms: MovimientoFondo[], campo: 'gasto_total_bs' | 'monto_bs' | 'monto_usd') =>
+  Math.round(ms.reduce((a, m) => a + Number(m[campo] ?? 0), 0) * 100) / 100
 
 const nombreParentesco = (p: ParentescoFondo) => fondoService.PARENTESCOS.find((x) => x.valor === p)?.texto ?? p
 
@@ -242,7 +242,11 @@ export default function FondoPage() {
   }, [pestana, cargarMovimientos])
 
   const reversar = async (m: MovimientoFondo) => {
-    const motivo = window.prompt(`Motivo para reversar el movimiento N° ${m.id}:`)
+    const motivo = window.prompt(
+      m.grupo_id
+        ? `El movimiento N° ${m.id} es parte de un aporte con varios ítems: se reversa el aporte completo. Motivo:`
+        : `Motivo para reversar el movimiento N° ${m.id}:`
+    )
     if (!motivo || motivo.trim().length < 5) return
     try {
       await fondoService.reversar(m.id, motivo.trim())
@@ -291,13 +295,25 @@ export default function FondoPage() {
   const [socio, setSocio] = useState<Socio | null>(null)
   const [familiares, setFamiliares] = useState<BeneficiarioFondo[]>([])
   const [historial, setHistorial] = useState<MovimientoFondo[]>([])
-  const [ayuda, setAyuda] = useState({ concepto_id: '', beneficiario_id: '', motivo: '' })
-  // Varias facturas antes de dar el aporte (04/12): el gasto es la suma
-  const facturaVacia = () => ({ numero: '', monto: '' })
-  const [facturas, setFacturas] = useState([facturaVacia()])
-  const cambiarFactura = (i: number, campo: 'numero' | 'monto', valor: string) =>
-    setFacturas((fs) => fs.map((f, j) => (j === i ? { ...f, [campo]: valor } : f)))
-  const facturasConMonto = facturas.filter((f) => numero(f.monto) > 0)
+  const [ayuda, setAyuda] = useState({ beneficiario_id: '', motivo: '' })
+  // Un aporte es un listado de ítems (04/12): cada factura con su concepto y
+  // su porcentaje. Se van agregando y se muestran abajo antes de entregar.
+  const itemVacio = { concepto_id: '', factura: '', monto: '' }
+  const [itemNuevo, setItemNuevo] = useState(itemVacio)
+  const [items, setItems] = useState<{ concepto: ConceptoFondo; factura: string; gasto: number }[]>([])
+  const [errorItem, setErrorItem] = useState('')
+  // Los ítems del aporte recién entregado, para su comprobante
+  const [itemsAporte, setItemsAporte] = useState<MovimientoFondo[]>([])
+  // Los ítems del aporte del comprobante abierto: los recién entregados, o los
+  // del mismo grupo en el listado de movimientos o en el historial (04/12)
+  const itemsComprobante = useMemo(() => {
+    if (!comprobante || comprobante.tipo !== 'egreso') return []
+    const g = comprobante.grupo_id
+    if (!g) return [comprobante]
+    const delGrupo = (ms: MovimientoFondo[]) => ms.filter((m) => m.grupo_id === g)
+    const encontrados = [itemsAporte, movs?.movimientos ?? [], historial].map(delGrupo).find((ms) => ms.length > 0)
+    return (encontrados ?? [comprobante]).slice().sort((a, b) => a.id - b.id)
+  }, [comprobante, itemsAporte, movs, historial])
 
   const elegirSocio = async (s: Socio) => {
     setSocio(s)
@@ -314,11 +330,22 @@ export default function FondoPage() {
     }
   }
 
-  const conceptoAyuda = conceptosEgreso.find((c) => String(c.id) === ayuda.concepto_id)
   // El porcentaje es siempre el del concepto: no se escribe a mano (28/11)
-  const porcentajeAyuda = conceptoAyuda?.porcentaje != null ? Number(conceptoAyuda.porcentaje) : 100
-  const gastoAyuda = Math.round(facturasConMonto.reduce((a, f) => a + numero(f.monto), 0) * 100) / 100
-  const cubreFondo = Math.round(((gastoAyuda * porcentajeAyuda) / 100) * 100) / 100
+  const pctDe = (c: ConceptoFondo) => (c.porcentaje != null ? Number(c.porcentaje) : 100)
+  const cubreDe = (gasto: number, c: ConceptoFondo) => Math.round(gasto * pctDe(c)) / 100
+  const gastoAyuda = Math.round(items.reduce((a, i) => a + i.gasto, 0) * 100) / 100
+  const cubreFondo = Math.round(items.reduce((a, i) => a + cubreDe(i.gasto, i.concepto), 0) * 100) / 100
+  const agregarItem = () => {
+    const concepto = conceptosEgreso.find((c) => String(c.id) === itemNuevo.concepto_id)
+    const gasto = numero(itemNuevo.monto)
+    if (!concepto || !(gasto > 0)) {
+      setErrorItem('Elija el concepto y escriba el monto de la factura')
+      return
+    }
+    setItems((is) => [...is, { concepto, factura: itemNuevo.factura.trim(), gasto }])
+    setItemNuevo(itemVacio)
+    setErrorItem('')
+  }
   // La marca la pone la oficina en el socio (09/11); antes se deducía del sector
   const noEsTrabajador = !!socio && !socio.es_trabajador_triunfo
 
@@ -327,29 +354,28 @@ export default function FondoPage() {
       setErrorForm('Sólo los trabajadores de El Triunfo pueden recibir aportes del fondo')
       return
     }
-    if (!socio || !ayuda.concepto_id || !(gastoAyuda > 0) || !ayuda.motivo.trim()) {
-      setErrorForm('Elija el trabajador y el concepto, y escriba el monto de las facturas y el motivo')
+    if (itemNuevo.concepto_id || itemNuevo.monto) {
+      setErrorForm('Hay un ítem escrito sin agregar: tóquelo con "Agregar" o bórrelo')
       return
     }
-    if (facturas.some((f) => f.numero.trim() && !(numero(f.monto) > 0))) {
-      setErrorForm('Hay una factura sin monto: escríbalo o quítela')
+    if (!socio || items.length === 0 || !ayuda.motivo.trim()) {
+      setErrorForm('Agregue al menos un ítem (concepto y monto de la factura) y escriba el motivo')
       return
     }
     setGuardando(true)
     setErrorForm('')
     try {
-      const m = await fondoService.registrarEgreso({
-        concepto_id: Number(ayuda.concepto_id),
+      const creados = await fondoService.registrarAporte({
         socio_id: socio.id,
         beneficiario_id: ayuda.beneficiario_id ? Number(ayuda.beneficiario_id) : null,
-        gasto_total_bs: gastoAyuda,
-        facturas: facturasConMonto.map((f) => ({ numero: f.numero.trim(), monto_bs: numero(f.monto) })),
         descripcion: ayuda.motivo.trim(),
+        items: items.map((i) => ({ concepto_id: i.concepto.id, gasto_bs: i.gasto, factura_numero: i.factura || null })),
       })
-      setComprobante(m)
+      setItemsAporte(creados)
+      if (creados[0]) setComprobante(creados[0])
       setRecienRegistrado(true)
-      setAyuda({ concepto_id: '', beneficiario_id: '', motivo: '' })
-      setFacturas([facturaVacia()])
+      setAyuda({ beneficiario_id: '', motivo: '' })
+      setItems([])
       void cargarResumen()
       void elegirSocio(socio)
     } catch (err) {
@@ -487,25 +513,40 @@ export default function FondoPage() {
               : [
                   { label: 'Trabajador', value: comprobante.socio ? `${comprobante.socio.apellido}, ${comprobante.socio.nombre} (Exp. ${comprobante.socio.codigo_socio})` : '' },
                   { label: 'Para', value: comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() + ` (${nombreParentesco(comprobante.beneficiario.parentesco)})` : 'El mismo trabajador' },
-                  { label: 'Concepto', value: comprobante.concepto.nombre },
                   { label: 'Motivo', value: comprobante.descripcion ?? '' },
-                  ...(comprobante.facturas?.length
-                    ? [{ label: 'Facturas', value: textoFacturas(comprobante.facturas) }]
+                ]
+          }
+          // Sin "A cargo del trabajador" (28/11): el comprobante es del dinero
+          // que sale del fondo. Un renglón por ítem del aporte (04/12)
+          columnas={
+            comprobante.tipo === 'ingreso'
+              ? ['Monto Bs', 'Referencia $']
+              : ['Concepto', 'Factura', 'Gasto Bs', 'Cubre el fondo', 'Entrega el fondo Bs', 'Referencia $']
+          }
+          filas={
+            comprobante.tipo === 'ingreso'
+              ? [[`Bs ${money(comprobante.monto_bs)}`, `$${money(comprobante.monto_usd)}`]]
+              : [
+                  ...itemsComprobante.map((i) => [
+                    i.concepto.nombre,
+                    i.factura_numero ?? '',
+                    `Bs ${money(i.gasto_total_bs)}`,
+                    `${money(i.porcentaje)} %`,
+                    `Bs ${money(i.monto_bs)}`,
+                    `$${money(i.monto_usd)}`,
+                  ]),
+                  ...(itemsComprobante.length > 1
+                    ? [[
+                        'TOTAL',
+                        '',
+                        `Bs ${money(sumar(itemsComprobante, 'gasto_total_bs'))}`,
+                        '',
+                        `Bs ${money(sumar(itemsComprobante, 'monto_bs'))}`,
+                        `$${money(sumar(itemsComprobante, 'monto_usd'))}`,
+                      ]]
                     : []),
                 ]
           }
-          // Sin "A cargo del trabajador" (28/11): el comprobante es del dinero que sale del fondo
-          columnas={comprobante.tipo === 'ingreso' ? ['Monto Bs', 'Referencia $'] : ['Gasto total Bs', 'Cubre el fondo', 'Entrega el fondo Bs', 'Referencia $']}
-          filas={[
-            comprobante.tipo === 'ingreso'
-              ? [`Bs ${money(comprobante.monto_bs)}`, `$${money(comprobante.monto_usd)}`]
-              : [
-                  `Bs ${money(comprobante.gasto_total_bs)}`,
-                  `${money(comprobante.porcentaje)} %`,
-                  `Bs ${money(comprobante.monto_bs)}`,
-                  `$${money(comprobante.monto_usd)}`,
-                ],
-          ]}
           vistaPrevia={vistaPrevia}
           onCerrarVistaPrevia={cerrarVistaPrevia}
         >
@@ -611,9 +652,11 @@ export default function FondoPage() {
                 : [
                     ['Trabajador', comprobante.socio ? `${comprobante.socio.apellido}, ${comprobante.socio.nombre}` : null],
                     ['Para', comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() : 'El mismo trabajador'],
-                    ['Concepto', comprobante.concepto.nombre],
                     ['Motivo', comprobante.descripcion],
-                    ['Facturas', comprobante.facturas?.length ? textoFacturas(comprobante.facturas) : null],
+                    ...itemsComprobante.map((i) => [
+                      `${i.concepto.nombre} (${money(i.porcentaje)} %)${i.factura_numero ? ` · Fact. ${i.factura_numero}` : ''}`,
+                      `Bs ${money(i.monto_bs)}`,
+                    ]),
                   ]
               )
                 .filter(([, v]) => v)
@@ -625,7 +668,13 @@ export default function FondoPage() {
                 ))}
               <div className="flex items-baseline justify-between gap-4 border-t border-neutral-200 pt-2">
                 <dt className="text-neutral-500">{comprobante.tipo === 'ingreso' ? 'Monto' : 'Pone el fondo'}</dt>
-                <dd><Bs bs={comprobante.monto_bs} usd={comprobante.monto_usd} /></dd>
+                <dd>
+                  {comprobante.tipo === 'ingreso' ? (
+                    <Bs bs={comprobante.monto_bs} usd={comprobante.monto_usd} />
+                  ) : (
+                    <Bs bs={sumar(itemsComprobante, 'monto_bs')} usd={sumar(itemsComprobante, 'monto_usd')} />
+                  )}
+                </dd>
               </div>
             </dl>
             <p className="text-center text-sm text-neutral-600">¿Desea imprimir el comprobante?</p>
@@ -850,15 +899,6 @@ export default function FondoPage() {
                     se lo puede buscar, pero el formulario queda inhabilitado */}
                 <fieldset disabled={noEsTrabajador} className="grid grid-cols-1 gap-4 disabled:cursor-not-allowed sm:grid-cols-2">
                   <label className="text-sm">
-                    <span className={etiqueta}>Concepto *</span>
-                    <select value={ayuda.concepto_id} onChange={(e) => setAyuda({ ...ayuda, concepto_id: e.target.value })} className={control}>
-                      <option value="">Elegir...</option>
-                      {conceptosEgreso.map((c) => (
-                        <option key={c.id} value={c.id}>{c.nombre} · cubre {money(c.porcentaje ?? 100)} %</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="text-sm">
                     <span className={etiqueta}>Para</span>
                     <select value={ayuda.beneficiario_id} onChange={(e) => setAyuda({ ...ayuda, beneficiario_id: e.target.value })} className={control}>
                       <option value="">El mismo trabajador</option>
@@ -867,62 +907,100 @@ export default function FondoPage() {
                       ))}
                     </select>
                   </label>
-                  <label className="text-sm sm:col-span-2">
+                  <label className="text-sm">
                     <span className={etiqueta}>Motivo *</span>
                     <input value={ayuda.motivo} onChange={(e) => setAyuda({ ...ayuda, motivo: e.target.value })} maxLength={1000} placeholder="Ej.: cristales para los lentes de la hija" className={control} />
                   </label>
-                  {/* Facturas del gasto (04/12): se agregan todas antes de dar el aporte */}
+                  {/* Ítems del aporte (04/12): cada factura con su concepto y su
+                      porcentaje; se van agregando al listado de abajo */}
                   <div className="sm:col-span-2">
-                    <span className={etiqueta}>Facturas *</span>
-                    <ul className="space-y-2">
-                      {facturas.map((f, i) => (
-                        <li key={i} className="flex items-center gap-2">
-                          <span className="w-6 text-right text-xs text-neutral-500">{i + 1}.</span>
-                          <input
-                            value={f.numero}
-                            onChange={(e) => cambiarFactura(i, 'numero', e.target.value)}
-                            maxLength={50}
-                            placeholder="N° de factura"
-                            className={`${control} max-w-[12rem]`}
-                          />
-                          <input
-                            value={f.monto}
-                            onChange={(e) => cambiarFactura(i, 'monto', e.target.value)}
-                            inputMode="decimal"
-                            placeholder="Monto Bs"
-                            className={`${control} max-w-[12rem]`}
-                          />
-                          {facturas.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => setFacturas((fs) => fs.filter((_, j) => j !== i))}
-                              className="rounded-lg p-1.5 text-neutral-500 hover:bg-red-50 hover:text-red-600"
-                              aria-label="Quitar factura"
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                      <Button type="button" variant="outline" onClick={() => setFacturas((fs) => [...fs, facturaVacia()])}>
+                    <span className={etiqueta}>Ítems del aporte *</span>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_9rem_9rem_auto]">
+                      <select
+                        value={itemNuevo.concepto_id}
+                        onChange={(e) => setItemNuevo({ ...itemNuevo, concepto_id: e.target.value })}
+                        className={control}
+                        aria-label="Concepto"
+                      >
+                        <option value="">Concepto...</option>
+                        {conceptosEgreso.map((c) => (
+                          <option key={c.id} value={c.id}>{c.nombre} · cubre {money(pctDe(c))} %</option>
+                        ))}
+                      </select>
+                      <input
+                        value={itemNuevo.factura}
+                        onChange={(e) => setItemNuevo({ ...itemNuevo, factura: e.target.value })}
+                        maxLength={50}
+                        placeholder="N° de factura"
+                        className={control}
+                      />
+                      <input
+                        value={itemNuevo.monto}
+                        onChange={(e) => setItemNuevo({ ...itemNuevo, monto: e.target.value })}
+                        onKeyDown={(e) => e.key === 'Enter' && agregarItem()}
+                        inputMode="decimal"
+                        placeholder="Monto Bs"
+                        className={control}
+                      />
+                      <Button type="button" variant="outline" onClick={agregarItem}>
                         <Plus className="h-4 w-4" />
-                        Agregar factura
+                        Agregar
                       </Button>
-                      <p className="text-sm text-neutral-700">
-                        Gasto total ({facturasConMonto.length} {facturasConMonto.length === 1 ? 'factura' : 'facturas'}):{' '}
-                        <span className="font-semibold">Bs {money(gastoAyuda)}</span>
-                      </p>
                     </div>
+                    {errorItem && <p className="mt-1 text-sm text-red-600">{errorItem}</p>}
+                    {items.length > 0 && (
+                      <table className="mt-3 w-full text-sm">
+                        <thead>
+                          <tr className="border-b border-neutral-200 text-left text-xs uppercase tracking-wider text-neutral-500">
+                            <th className="py-1.5 pr-2">Concepto</th>
+                            <th className="py-1.5 pr-2">Factura</th>
+                            <th className="py-1.5 pr-2 text-right">Gasto</th>
+                            <th className="py-1.5 pr-2 text-right">Entrega el fondo</th>
+                            <th className="w-8" />
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-100">
+                          {items.map((i, n) => (
+                            <tr key={n}>
+                              <td className="py-1.5 pr-2">
+                                {i.concepto.nombre} <span className="text-xs text-neutral-500">({money(pctDe(i.concepto))} %)</span>
+                              </td>
+                              <td className="py-1.5 pr-2 text-neutral-600">{i.factura || '—'}</td>
+                              <td className="py-1.5 pr-2 text-right tabular-nums">Bs {money(i.gasto)}</td>
+                              <td className="py-1.5 pr-2 text-right font-semibold tabular-nums">Bs {money(cubreDe(i.gasto, i.concepto))}</td>
+                              <td className="text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => setItems((is) => is.filter((_, j) => j !== n))}
+                                  className="rounded-lg p-1 text-neutral-500 hover:bg-red-50 hover:text-red-600"
+                                  aria-label="Quitar ítem"
+                                >
+                                  <X className="h-4 w-4" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot>
+                          <tr className="border-t border-neutral-200 font-semibold">
+                            <td className="py-1.5 pr-2" colSpan={2}>
+                              {items.length} {items.length === 1 ? 'ítem' : 'ítems'}
+                            </td>
+                            <td className="py-1.5 pr-2 text-right tabular-nums">Bs {money(gastoAyuda)}</td>
+                            <td className="py-1.5 pr-2 text-right tabular-nums">Bs {money(cubreFondo)}</td>
+                            <td />
+                          </tr>
+                        </tfoot>
+                      </table>
+                    )}
                   </div>
                 </fieldset>
-                {!noEsTrabajador && gastoAyuda > 0 && (
+                {!noEsTrabajador && items.length > 0 && (
                   // Sólo lo que sale del fondo; lo que pone el trabajador no se
                   // muestra ni se imprime (pedido de la cooperativa, 29/11)
                   <div className="mt-4 rounded-xl bg-neutral-50 p-4">
                     <div>
-                      <p className="text-xs uppercase tracking-wider text-neutral-500">Entrega el fondo ({money(porcentajeAyuda)} %)</p>
+                      <p className="text-xs uppercase tracking-wider text-neutral-500">Entrega el fondo en total</p>
                       <Bs bs={cubreFondo} usd={usd(cubreFondo)} grande />
                     </div>
                     {resumen && cubreFondo > resumen.saldo_bs && (

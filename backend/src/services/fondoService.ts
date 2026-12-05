@@ -123,15 +123,10 @@ export const registrarEgreso = async (
     gastoTotalBs: number;
     descripcion: string;
     usuarioId: number;
-    /** Las facturas del gasto (04/12): si vienen, el gasto total es su suma */
-    facturas?: { numero: string; monto_bs: number }[];
+    /** N° de la factura (04/12) */
+    facturaNumero?: string | null;
   }
 ) => {
-  const facturas = (datos.facturas ?? []).map((f) => ({ numero: f.numero.trim(), monto_bs: redondear(f.monto_bs) }));
-  if (facturas.length > 0) {
-    if (facturas.some((f) => !(f.monto_bs > 0))) throw new BadRequestError('Cada factura debe tener su monto');
-    datos = { ...datos, gastoTotalBs: redondear(facturas.reduce((a, f) => a + f.monto_bs, 0)) };
-  }
   const concepto = await tx.fondoConcepto.findUnique({ where: { id: datos.conceptoId } });
   if (!concepto || concepto.tipo !== 'egreso' || !concepto.activo) {
     throw new BadRequestError('Elija un concepto de gasto activo');
@@ -184,7 +179,7 @@ export const registrarEgreso = async (
       gasto_total_bs: redondear(datos.gastoTotalBs),
       porcentaje,
       a_cargo_socio_bs: redondear(datos.gastoTotalBs - montoFondo),
-      ...(facturas.length > 0 ? { facturas } : {}),
+      factura_numero: datos.facturaNumero?.trim() || null,
       usuario_id: datos.usuarioId,
     },
     include: {
@@ -196,8 +191,50 @@ export const registrarEgreso = async (
 };
 
 /**
+ * Un aporte con varios ítems (04/12): cada factura con su concepto y su
+ * porcentaje. Cada ítem queda como un movimiento (así los reportes por
+ * concepto siguen cuadrando) y todos comparten grupo_id, el id del primero.
+ * Va entero o no va: si el fondo no alcanza para uno, no se registra ninguno.
+ */
+export const registrarAporte = async (
+  tx: Tx,
+  datos: {
+    socioId: number;
+    beneficiarioId?: number | null;
+    descripcion: string;
+    usuarioId: number;
+    items: { conceptoId: number; gastoBs: number; facturaNumero?: string | null }[];
+  }
+) => {
+  if (datos.items.length === 0) throw new BadRequestError('Agregue al menos un ítem al aporte');
+  const ids: number[] = [];
+  for (const item of datos.items) {
+    const m = await registrarEgreso(tx, {
+      conceptoId: item.conceptoId,
+      socioId: datos.socioId,
+      beneficiarioId: datos.beneficiarioId,
+      gastoTotalBs: item.gastoBs,
+      facturaNumero: item.facturaNumero,
+      descripcion: datos.descripcion,
+      usuarioId: datos.usuarioId,
+    });
+    ids.push(m.id);
+  }
+  await tx.fondoMovimiento.updateMany({ where: { id: { in: ids } }, data: { grupo_id: ids[0]! } });
+  return tx.fondoMovimiento.findMany({
+    where: { id: { in: ids } },
+    orderBy: { id: 'asc' },
+    include: {
+      concepto: true,
+      socio: { select: { id: true, codigo_socio: true, cedula: true, nombre: true, apellido: true } },
+      beneficiario: true,
+    },
+  });
+};
+
+/**
  * Deshace un movimiento. Un ingreso no se reversa si con eso el fondo queda en
- * negativo: ya se gastó.
+ * negativo: ya se gastó. Un ítem de un aporte se reversa con todo su aporte.
  */
 export const reversarMovimiento = async (tx: Tx, id: number, motivo: string, usuarioId: number) => {
   await bloquearFondo(tx);
@@ -210,8 +247,10 @@ export const reversarMovimiento = async (tx: Tx, id: number, motivo: string, usu
       throw new BadRequestError('No se puede reversar ese ingreso: el fondo quedaría en negativo porque ya se usó');
     }
   }
-  return tx.fondoMovimiento.update({
-    where: { id },
-    data: { reversado: true, fecha_reverso: new Date(), motivo_reverso: motivo, reversado_por: usuarioId },
-  });
+  const datos = { reversado: true, fecha_reverso: new Date(), motivo_reverso: motivo, reversado_por: usuarioId };
+  if (m.grupo_id) {
+    await tx.fondoMovimiento.updateMany({ where: { grupo_id: m.grupo_id, reversado: false }, data: datos });
+    return tx.fondoMovimiento.findUniqueOrThrow({ where: { id } });
+  }
+  return tx.fondoMovimiento.update({ where: { id }, data: datos });
 };
