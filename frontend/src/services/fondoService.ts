@@ -103,13 +103,38 @@ export const registrarEgreso = async (d: {
   descripcion: string
 }) => datos<MovimientoFondo>(await apiClient.post('/fondo/egresos', d))
 
+/** Préstamo de gastos médicos abierto del trabajador, con lo que debe hoy (05/12) */
+export interface PrestamoReintegro {
+  id: number
+  numero_prestamo: string
+  tipo: string
+  deuda_usd: number
+}
+
+/** Lo que se abonó al préstamo con el reintegro del aporte (05/12) */
+export interface AbonoReintegro {
+  prestamo_id: number
+  numero_prestamo: string
+  abono_id: number
+  monto_usd: number
+  monto_bs: number
+  saldado: boolean
+  /** Lo que sobra después de saldar: se le entrega al trabajador */
+  entregar_bs: number
+}
+
+export const obtenerPrestamoReintegro = async (socioId: number) =>
+  datos<PrestamoReintegro | null>(await apiClient.get(`/fondo/prestamo-reintegro/${socioId}`))
+
 /** Aporte con varios ítems, cada uno con su concepto y su factura (04/12) */
 export const registrarAporte = async (d: {
   socio_id: number
   beneficiario_id?: number | null
   descripcion: string
   items: { concepto_id: number; gasto_bs: number; factura_numero?: string | null }[]
-}) => datos<MovimientoFondo[]>(await apiClient.post('/fondo/aportes', d))
+  /** Gastos médicos (05/12): el reintegro se abona a este préstamo */
+  abonar_prestamo_id?: number | null
+}) => datos<{ items: MovimientoFondo[]; abono: AbonoReintegro | null }>(await apiClient.post('/fondo/aportes', d))
 
 export const reversar = async (id: number, motivo: string) => {
   await apiClient.post(`/fondo/movimientos/${id}/reversar`, { motivo })

@@ -24,6 +24,9 @@ import { prisma } from '../lib/prisma';
 import { BadRequestError, NotFoundError } from '../middleware/errorHandler';
 import { redondear } from './cobroSemanalService';
 import { resolverTasa } from './tasaCambioService';
+import { aplicarAbono, deshacerAbono } from './abonosPrestamoService';
+import { ponerInteresAlDia, saldosAlDia } from './interesPrestamoService';
+import { bloquearSocio } from '../utils/bloqueos';
 
 type Tx = Prisma.TransactionClient;
 
@@ -190,6 +193,81 @@ export const registrarEgreso = async (
   });
 };
 
+const PRESTAMO_ABIERTO = ['activo', 'moroso'] as const;
+
+/**
+ * Préstamo de gastos médicos (o medicamentos) que el trabajador tiene abierto,
+ * con lo que debe hoy. Al registrar el aporte por sus facturas, el reintegro
+ * se le abona a ese préstamo y así lo salda para poder sacar otro (05/12).
+ */
+export const prestamoParaReintegro = async (db: Tx | typeof prisma, socioId: number) => {
+  const p = await db.prestamo.findFirst({
+    where: { socio_id: socioId, estado: { in: [...PRESTAMO_ABIERTO] }, tipo_prestamo: { trabajador_sin_fianza: true } },
+    include: { tipo_prestamo: { select: { nombre: true } } },
+    orderBy: { id: 'asc' },
+  });
+  if (!p) return null;
+  const s = saldosAlDia(p);
+  return {
+    id: p.id,
+    numero_prestamo: p.numero_prestamo,
+    tipo: p.tipo_prestamo.nombre,
+    deuda_usd: redondear(s.deuda_total_usd + Number(p.saldo_mora_usd)),
+  };
+};
+
+/**
+ * Abona el reintegro de un aporte al préstamo de gastos médicos del trabajador.
+ * Se abona hasta lo que debe; si el reintegro es mayor, el resto se le entrega.
+ */
+const abonarReintegro = async (
+  tx: Tx,
+  datos: { socioId: number; prestamoId: number; grupoId: number; totalBs: number; tasa: number; usuarioId: number }
+) => {
+  await bloquearSocio(tx, datos.socioId);
+  const previo = await tx.prestamo.findUnique({
+    where: { id: datos.prestamoId },
+    include: { tipo_prestamo: { select: { trabajador_sin_fianza: true, nombre: true } } },
+  });
+  if (!previo || previo.socio_id !== datos.socioId) {
+    throw new BadRequestError('Ese préstamo no es de este trabajador');
+  }
+  if (!previo.tipo_prestamo.trabajador_sin_fianza) {
+    throw new BadRequestError(`El reintegro sólo se abona a gastos médicos o medicamentos, no a ${previo.tipo_prestamo.nombre}`);
+  }
+  if (!(PRESTAMO_ABIERTO as readonly string[]).includes(previo.estado)) {
+    throw new BadRequestError(`El préstamo ${previo.numero_prestamo} está ${previo.estado}: no se le puede abonar`);
+  }
+  // El interés corre por día: con él al día se sabe cuánto debe hoy
+  await ponerInteresAlDia(tx, previo);
+  const prestamo = await tx.prestamo.findUniqueOrThrow({ where: { id: datos.prestamoId } });
+  const deuda = redondear(
+    Number(prestamo.saldo_capital_usd) + Number(prestamo.saldo_interes_usd) + Number(prestamo.saldo_mora_usd)
+  );
+  const montoUsd = Math.min(redondear(datos.totalBs / datos.tasa), deuda);
+  if (!(montoUsd > 0)) return null;
+  const r = await aplicarAbono(tx, prestamo, {
+    montoUsd,
+    tasa: datos.tasa,
+    concepto: `Reintegro del Fondo de trabajadores (aporte #${datos.grupoId})`,
+    usuarioId: datos.usuarioId,
+    cajaId: null,
+    fondoGrupoId: datos.grupoId,
+  });
+  const abonoBs = Number(r.abono.monto_bs);
+  return {
+    prestamo_id: prestamo.id,
+    numero_prestamo: prestamo.numero_prestamo,
+    abono_id: r.abono.id,
+    monto_usd: montoUsd,
+    monto_bs: abonoBs,
+    saldado: r.saldado,
+    // Lo que sobra del reintegro después de saldar la deuda se le entrega. Sin
+    // saldar no sobra nada: la diferencia sería sólo el redondeo del cambio.
+    entregar_bs: r.saldado ? redondear(Math.max(datos.totalBs - abonoBs, 0)) : 0,
+  };
+};
+
 /**
  * Un aporte con varios ítems (04/12): cada factura con su concepto y su
  * porcentaje. Cada ítem queda como un movimiento (así los reportes por
@@ -204,6 +282,8 @@ export const registrarAporte = async (
     descripcion: string;
     usuarioId: number;
     items: { conceptoId: number; gastoBs: number; facturaNumero?: string | null }[];
+    /** Préstamo de gastos médicos al que se abona el reintegro (05/12) */
+    abonarPrestamoId?: number | null;
   }
 ) => {
   if (datos.items.length === 0) throw new BadRequestError('Agregue al menos un ítem al aporte');
@@ -221,7 +301,7 @@ export const registrarAporte = async (
     ids.push(m.id);
   }
   await tx.fondoMovimiento.updateMany({ where: { id: { in: ids } }, data: { grupo_id: ids[0]! } });
-  return tx.fondoMovimiento.findMany({
+  const items = await tx.fondoMovimiento.findMany({
     where: { id: { in: ids } },
     orderBy: { id: 'asc' },
     include: {
@@ -230,6 +310,17 @@ export const registrarAporte = async (
       beneficiario: true,
     },
   });
+  const abono = datos.abonarPrestamoId
+    ? await abonarReintegro(tx, {
+        socioId: datos.socioId,
+        prestamoId: datos.abonarPrestamoId,
+        grupoId: ids[0]!,
+        totalBs: redondear(items.reduce((a, i) => a + Number(i.monto_bs), 0)),
+        tasa: Number(items[0]!.tasa_cambio),
+        usuarioId: datos.usuarioId,
+      })
+    : null;
+  return { items, abono };
 };
 
 /**
@@ -250,7 +341,44 @@ export const reversarMovimiento = async (tx: Tx, id: number, motivo: string, usu
   const datos = { reversado: true, fecha_reverso: new Date(), motivo_reverso: motivo, reversado_por: usuarioId };
   if (m.grupo_id) {
     await tx.fondoMovimiento.updateMany({ where: { grupo_id: m.grupo_id, reversado: false }, data: datos });
-    return tx.fondoMovimiento.findUniqueOrThrow({ where: { id } });
+    const prestamos = await reversarReintegro(tx, m.grupo_id, motivo, usuarioId);
+    return { movimiento: await tx.fondoMovimiento.findUniqueOrThrow({ where: { id } }), prestamos };
   }
-  return tx.fondoMovimiento.update({ where: { id }, data: datos });
+  return { movimiento: await tx.fondoMovimiento.update({ where: { id }, data: datos }), prestamos: [] as number[] };
+};
+
+/**
+ * Si el aporte se había abonado a un préstamo, el abono se reversa con él y la
+ * deuda vuelve (05/12). Devuelve los préstamos tocados, para ponerlos al día.
+ */
+const reversarReintegro = async (tx: Tx, grupoId: number, motivo: string, usuarioId: number): Promise<number[]> => {
+  const abonos = await tx.abonoPrestamo.findMany({ where: { fondo_grupo_id: grupoId, reversado: false } });
+  for (const abono of abonos) {
+    const previo = await tx.prestamo.findUniqueOrThrow({ where: { id: abono.prestamo_id }, select: { socio_id: true } });
+    await bloquearSocio(tx, previo.socio_id);
+    const prestamo = await tx.prestamo.findUniqueOrThrow({ where: { id: abono.prestamo_id } });
+    if (prestamo.estado === 'cancelado') {
+      throw new BadRequestError(`El préstamo ${prestamo.numero_prestamo} está cancelado: no se le puede quitar el reintegro`);
+    }
+    if (prestamo.estado === 'saldado') {
+      // Reabrirlo le dejaría dos abiertos de la misma categoría
+      const otro = await tx.prestamo.findFirst({
+        where: {
+          socio_id: prestamo.socio_id,
+          tipo_prestamo_id: prestamo.tipo_prestamo_id,
+          id: { not: prestamo.id },
+          estado: { in: ['solicitado', 'aprobado', 'activo', 'moroso'] },
+        },
+        select: { numero_prestamo: true },
+      });
+      if (otro) {
+        throw new BadRequestError(
+          `Este aporte saldó el préstamo ${prestamo.numero_prestamo} y el trabajador ya sacó el ${otro.numero_prestamo}. ` +
+            'Reversarlo le dejaría dos préstamos abiertos de la misma categoría.'
+        );
+      }
+    }
+    await deshacerAbono(tx, prestamo, abono, `Reverso del aporte del Fondo: ${motivo}`, usuarioId);
+  }
+  return abonos.map((a) => a.prestamo_id);
 };

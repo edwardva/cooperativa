@@ -13,7 +13,9 @@ import { registrarAuditoria } from '../services/auditoriaService';
 import { resolverTasa } from '../services/tasaCambioService';
 import { exigirReversoDelDia } from '../utils/reversoDelDia';
 import { fechaDia } from '../utils/fechaDia';
+import { actualizarMoraYCuotas } from '../services/abonosPrestamoService';
 import {
+  prestamoParaReintegro,
   registrarAporte,
   registrarEgreso,
   registrarIngreso,
@@ -357,29 +359,48 @@ const aporteSchema = z.object({
     )
     .min(1, 'Agregue al menos un ítem al aporte')
     .max(50),
+  // Gastos médicos (05/12): el reintegro se abona a este préstamo
+  abonar_prestamo_id: z.number().int().positive().optional().nullable(),
+});
+
+/** El préstamo de gastos médicos abierto del trabajador, para abonarle el reintegro (05/12) */
+router.get('/prestamo-reintegro/:socioId', authorize('fondo', 'create'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const socioId = Number(req.params.socioId);
+    if (!Number.isInteger(socioId) || socioId <= 0) throw new BadRequestError('Socio inválido');
+    res.json({ success: true, data: await prestamoParaReintegro(prisma, socioId) });
+  } catch (error) {
+    next(error);
+  }
 });
 
 router.post('/aportes', authorize('fondo', 'create'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const d = cuerpo(aporteSchema, req);
-    const items = await prisma.$transaction(async (tx) => {
-      const creados = await registrarAporte(tx, {
+    // Cuotas vencidas y mora al día antes de abonar, como en un abono directo
+    if (d.abonar_prestamo_id) await actualizarMoraYCuotas(d.abonar_prestamo_id);
+    const aporte = await prisma.$transaction(async (tx) => {
+      const r = await registrarAporte(tx, {
         socioId: d.socio_id,
         beneficiarioId: d.beneficiario_id,
         descripcion: d.descripcion,
         usuarioId: req.user!.userId,
         items: d.items.map((i) => ({ conceptoId: i.concepto_id, gastoBs: i.gasto_bs, facturaNumero: i.factura_numero })),
+        abonarPrestamoId: d.abonar_prestamo_id,
       });
       await registrarAuditoria(tx, {
         req,
         accion: 'EGRESO_FONDO',
         modulo: 'fondo',
-        registro_id: creados[0]!.id,
-        despues: { items: creados.map((c) => ({ id: c.id, concepto: c.concepto.nombre, monto_bs: c.monto_bs })) },
+        registro_id: r.items[0]!.id,
+        despues: {
+          items: r.items.map((c) => ({ id: c.id, concepto: c.concepto.nombre, monto_bs: c.monto_bs })),
+          abono_prestamo: r.abono,
+        },
       });
-      return creados;
+      return r;
     });
-    res.status(201).json({ success: true, data: items });
+    res.status(201).json({ success: true, data: aporte });
   } catch (error) {
     next(error);
   }
@@ -395,10 +416,18 @@ router.post('/movimientos/:id/reversar', authorize('fondo', 'delete'), async (re
     exigirReversoDelDia(m.fecha);
     const r = await prisma.$transaction(async (tx) => {
       const rev = await reversarMovimiento(tx, id, motivo, req.user!.userId);
-      await registrarAuditoria(tx, { req, accion: 'REVERSAR_FONDO', modulo: 'fondo', registro_id: id, despues: { motivo } });
+      await registrarAuditoria(tx, {
+        req,
+        accion: 'REVERSAR_FONDO',
+        modulo: 'fondo',
+        registro_id: id,
+        despues: { motivo, prestamos_reabiertos: rev.prestamos },
+      });
       return rev;
     });
-    res.json({ success: true, data: r });
+    // La deuda volvió: cuotas y mora al día, igual que al reversar un abono
+    for (const p of r.prestamos) await actualizarMoraYCuotas(p);
+    res.json({ success: true, data: r.movimiento });
   } catch (error) {
     next(error);
   }

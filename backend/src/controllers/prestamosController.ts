@@ -16,9 +16,7 @@ import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../middleware/errorHandler';
 import { exigirReversoDelDia } from '../utils/reversoDelDia';
-// `calcularMora` sólo se usa con los préstamos anteriores al cálculo nuevo
-import { calcularMora, distribuirAbono } from '../utils/amortizacion';
-import { ponerInteresAlDia, saldosAlDia, usaInteresDiario } from '../services/interesPrestamoService';
+import { saldosAlDia, usaInteresDiario } from '../services/interesPrestamoService';
 import { ahorroLibre, bloquearAhorro, desbloquearAhorro } from '../services/garantiaPrestamoService';
 import { avalRetiroDeSocio } from '../services/avalRetiroService';
 import {
@@ -27,7 +25,6 @@ import {
   interesDelPeriodo,
   interesMensualYDiario,
   planDeCuotas,
-  situacionDeAtraso,
 } from '../utils/planPrestamo';
 import { fechaDia, hoyDia } from '../utils/fechaDia';
 import { resolverTasa } from '../services/tasaCambioService';
@@ -38,8 +35,10 @@ import { nombreEnMayusculas } from '../utils/reportes';
 import { etiquetaFeria } from '../services/trabajadoresService';
 import { bloquearSocio, bloquearSocios } from '../utils/bloqueos';
 import {
+  actualizarMoraYCuotas,
   ajustarGarantias,
-  sincronizarCuotas,
+  aplicarAbono,
+  deshacerAbono,
 } from '../services/abonosPrestamoService';
 
 // ============================================
@@ -167,74 +166,6 @@ async function generarNumeroPrestamo(): Promise<string> {
   const delViejo = parseInt(parametro?.valor ?? '0', 10) || 0;
   const deAqui = Number(filas[0]?.ultimo ?? 0);
   return String(Math.max(delViejo, deAqui) + 1).padStart(6, '0');
-}
-
-/**
- * Pone al día la situación del préstamo: marca las cuotas vencidas y, en los
- * préstamos anteriores al cálculo nuevo, recalcula la mora.
- *
- * Con el cálculo confirmado por la cooperativa NO hay recargo por atraso: el
- * interés ya corre por día sobre el saldo, a los 21 días de la cuota más vieja
- * impaga el socio recibe un aviso y a los 30 queda moroso.
- */
-async function actualizarMoraYCuotas(prestamoId: number): Promise<number> {
-  const prestamo = await prisma.prestamo.findUnique({
-    where: { id: prestamoId },
-    include: { tipo_prestamo: true, plan_pagos: true },
-  });
-  if (!prestamo) throw new NotFoundError('Préstamo no encontrado');
-
-  const hoy = new Date();
-  const vencidas = prestamo.plan_pagos.filter(
-    (c) => c.estado !== 'pagada' && c.fecha_vencimiento < hoy
-  );
-
-  // Las cuotas pendientes que ya pasaron su fecha quedan marcadas
-  const porMarcar = vencidas.filter((c) => c.estado === 'pendiente').map((c) => c.id);
-  if (porMarcar.length > 0) {
-    await prisma.planPago.updateMany({ where: { id: { in: porMarcar } }, data: { estado: 'vencida' } });
-  }
-
-  if (usaInteresDiario(prestamo)) {
-    await ponerInteresAlDia(prisma, prestamo);
-    const { situacion } = situacionDeAtraso(
-      prestamo.plan_pagos.map((c) => ({ fecha_vencimiento: c.fecha_vencimiento, pagada: c.estado === 'pagada' })),
-      hoy
-    );
-    await prisma.prestamo.update({
-      where: { id: prestamoId },
-      data: {
-        saldo_mora_usd: 0,
-        saldo_mora_bs: 0,
-        ...(prestamo.estado === 'activo' && situacion === 'moroso' ? { estado: 'moroso' as const } : {}),
-        ...(prestamo.estado === 'moroso' && situacion !== 'moroso' ? { estado: 'activo' as const } : {}),
-      },
-    });
-    return 0;
-  }
-
-  const mora = calcularMora(
-    vencidas.map((c) => ({
-      monto_total_usd: Number(c.monto_total_usd),
-      fecha_vencimiento: c.fecha_vencimiento,
-    })),
-    Number(prestamo.tipo_prestamo.tasa_mora_mensual),
-    hoy
-  );
-
-  const tasa = Number(prestamo.tasa_cambio_inicial);
-  await prisma.prestamo.update({
-    where: { id: prestamoId },
-    data: {
-      saldo_mora_usd: mora,
-      saldo_mora_bs: redondear(mora * tasa),
-      // Con cuotas vencidas el préstamo pasa a moroso; sin ellas vuelve a activo
-      ...(prestamo.estado === 'activo' && vencidas.length > 0 ? { estado: 'moroso' as const } : {}),
-      ...(prestamo.estado === 'moroso' && vencidas.length === 0 ? { estado: 'activo' as const } : {}),
-    },
-  });
-
-  return mora;
 }
 
 /**
@@ -1187,65 +1118,14 @@ export const registrarAbono = async (req: Request, res: Response): Promise<void>
         throw new ConflictError('El préstamo todavía no se ha entregado: no se le pueden cargar abonos');
       }
 
-      // El interés corre por día: se suma lo que va hasta hoy antes de repartir
-      const { saldo_interes_usd: saldoInteres } = await ponerInteresAlDia(tx, prestamo);
-
-      const reparto = distribuirAbono(
-        monto,
-        Number(prestamo.saldo_mora_usd),
-        saldoInteres,
-        Number(prestamo.saldo_capital_usd)
-      );
-
-      if (reparto.sobrante > 0) {
-        throw new BadRequestError(
-          `El abono excede la deuda en $${reparto.sobrante}. La deuda total es $${redondear(
-            Number(prestamo.saldo_mora_usd) + saldoInteres + Number(prestamo.saldo_capital_usd)
-          )}`
-        );
-      }
-
-      const abono = await tx.abonoPrestamo.create({
-        data: {
-          prestamo_id: id,
-          monto_usd: monto,
-          monto_bs: redondear(monto * tasa),
-          tasa_cambio: tasa,
-          aplicado_capital_usd: reparto.capital,
-          aplicado_capital_bs: redondear(reparto.capital * tasa),
-          aplicado_interes_usd: reparto.interes,
-          aplicado_interes_bs: redondear(reparto.interes * tasa),
-          aplicado_mora_usd: reparto.mora,
-          aplicado_mora_bs: redondear(reparto.mora * tasa),
-          concepto: validacion.data.concepto ?? 'Abono a préstamo',
-          // Quién y desde qué caja: entra en el cuadre por caja (28/11)
-          usuario_id: req.user!.userId,
-          caja_id: req.user!.cajaId ?? null,
-        },
+      const { abono, reparto, saldado, cuotas_pagadas } = await aplicarAbono(tx, prestamo, {
+        montoUsd: monto,
+        tasa,
+        concepto: validacion.data.concepto ?? 'Abono a préstamo',
+        // Quién y desde qué caja: entra en el cuadre por caja (28/11)
+        usuarioId: req.user!.userId,
+        cajaId: req.user!.cajaId ?? null,
       });
-
-      const nuevoCapital = redondear(Number(prestamo.saldo_capital_usd) - reparto.capital);
-      const nuevoInteres = redondear(saldoInteres - reparto.interes);
-      const nuevaMora = redondear(Number(prestamo.saldo_mora_usd) - reparto.mora);
-      const saldado = nuevoCapital <= 0 && nuevoInteres <= 0 && nuevaMora <= 0;
-
-      await tx.prestamo.update({
-        where: { id },
-        data: {
-          saldo_capital_usd: Math.max(nuevoCapital, 0),
-          saldo_capital_bs: redondear(Math.max(nuevoCapital, 0) * tasa),
-          saldo_interes_usd: Math.max(nuevoInteres, 0),
-          saldo_interes_bs: redondear(Math.max(nuevoInteres, 0) * tasa),
-          saldo_mora_usd: Math.max(nuevaMora, 0),
-          saldo_mora_bs: redondear(Math.max(nuevaMora, 0) * tasa),
-          fecha_ultimo_abono: new Date(),
-          ...(saldado ? { estado: 'saldado' as const } : {}),
-        },
-      });
-
-      const { cuotas_pagadas } = await sincronizarCuotas(tx, id);
-      // Libera de a un fiador, en su orden; al saldar, también el ahorro propio
-      await ajustarGarantias(tx, id, tasa);
 
       await registrarAuditoria(tx, {
         req,
@@ -1319,6 +1199,12 @@ export const reversarAbono = async (req: Request, res: Response): Promise<void> 
             'el dinero entró por caja y el cierre tiene que reflejar el reverso.'
         );
       }
+      if (abono.fondo_grupo_id) {
+        throw new ConflictError(
+          `Este abono es el reintegro del aporte #${abono.fondo_grupo_id} del Fondo de trabajadores. ` +
+            'Reverse ese aporte en el Fondo: así el dinero vuelve al fondo y la deuda al préstamo.'
+        );
+      }
       if (prestamo.estado === 'cancelado') throw new ConflictError('El préstamo está cancelado');
       // Sólo los abonos del día en curso; los de días anteriores no (01/12)
       exigirReversoDelDia(abono.fecha_abono);
@@ -1326,43 +1212,7 @@ export const reversarAbono = async (req: Request, res: Response): Promise<void> 
       // ya liberados siguen liberados: la cooperativa confirmó que no se les
       // vuelve a bloquear el ahorro.
 
-      await tx.abonoPrestamo.update({
-        where: { id: abonoId },
-        data: {
-          reversado: true,
-          fecha_reverso: new Date(),
-          motivo_reverso: motivo,
-          reversado_por: req.user!.userId,
-        },
-      });
-
-      const tasa = Number(abono.tasa_cambio);
-      const capital = redondear(Number(prestamo.saldo_capital_usd) + Number(abono.aplicado_capital_usd));
-      const interes = redondear(Number(prestamo.saldo_interes_usd) + Number(abono.aplicado_interes_usd));
-      const mora = redondear(Number(prestamo.saldo_mora_usd) + Number(abono.aplicado_mora_usd));
-
-      // Fecha del último abono: la del abono vigente anterior, si queda alguno
-      const anterior = await tx.abonoPrestamo.findFirst({
-        where: { prestamo_id: id, reversado: false },
-        orderBy: { fecha_abono: 'desc' },
-        select: { fecha_abono: true },
-      });
-
-      await tx.prestamo.update({
-        where: { id },
-        data: {
-          saldo_capital_usd: capital,
-          saldo_capital_bs: redondear(capital * tasa),
-          saldo_interes_usd: interes,
-          saldo_interes_bs: redondear(interes * tasa),
-          saldo_mora_usd: mora,
-          saldo_mora_bs: redondear(mora * tasa),
-          fecha_ultimo_abono: anterior?.fecha_abono ?? null,
-          ...(prestamo.estado === 'saldado' ? { estado: 'activo' as const } : {}),
-        },
-      });
-
-      const { cuotas_pagadas } = await sincronizarCuotas(tx, id);
+      const { capital, interes, mora, cuotas_pagadas } = await deshacerAbono(tx, prestamo, abono, motivo, req.user!.userId);
 
       await registrarAuditoria(tx, {
         req,
