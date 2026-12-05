@@ -30,11 +30,14 @@ export interface TramoPrestamo {
   inicial_porcentaje: number;
 }
 
-/** Tabla que pasó la cooperativa el 2026-09-17. Fuera de estos montos no se presta. */
+/** Tabla que pasó la cooperativa el 2026-09-17, con la nueva de la reunión de delegados del 04/12. Fuera de estos montos no se presta. */
 export const TABLA_PRESTAMOS: TramoPrestamo[] = [
   { desde: 5, hasta: 25, cuotas: 1, inicial_porcentaje: 10 },
   { desde: 26, hasta: 50, cuotas: 2, inicial_porcentaje: 10 },
-  { desde: 51, hasta: 120, cuotas: 5, inicial_porcentaje: 20 },
+  // Tabla nueva de la reunión de delegados (04/12): se agrega 51-75 en 3 cuotas
+  // con 10 %, y el tramo de 5 cuotas queda de 76 a 120
+  { desde: 51, hasta: 75, cuotas: 3, inicial_porcentaje: 10 },
+  { desde: 76, hasta: 120, cuotas: 5, inicial_porcentaje: 20 },
   { desde: 121, hasta: 220, cuotas: 6, inicial_porcentaje: 20 },
   { desde: 221, hasta: 320, cuotas: 8, inicial_porcentaje: 20 },
   { desde: 321, hasta: 420, cuotas: 10, inicial_porcentaje: 30 },
@@ -64,7 +67,10 @@ export const diasEntre = (desde: Date, hasta: Date): number =>
  * condiciones de ese último tramo. El mínimo de la tabla sigue valiendo.
  */
 export const tramoDelMonto = (montoUsd: number, sinMaximo = false): TramoPrestamo | null => {
-  const tramo = TABLA_PRESTAMOS.find((t) => montoUsd >= t.desde && montoUsd <= t.hasta);
+  // Por el tope de cada tramo: la tabla va en dólares enteros y un monto con
+  // centavos entre dos tramos (25,50) cae en el siguiente
+  const tramo =
+    montoUsd >= TABLA_PRESTAMOS[0]!.desde ? TABLA_PRESTAMOS.find((t) => montoUsd <= t.hasta) : undefined;
   if (tramo) return tramo;
   const mayor = TABLA_PRESTAMOS[TABLA_PRESTAMOS.length - 1]!;
   return sinMaximo && montoUsd > mayor.hasta ? mayor : null;
