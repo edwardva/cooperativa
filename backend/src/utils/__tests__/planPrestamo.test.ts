@@ -18,10 +18,21 @@ describe('tabla de préstamos', () => {
   it('los bordes de cada tramo caen donde dice la tabla', () => {
     expect(tramoDelMonto(25)?.cuotas).toBe(1);
     expect(tramoDelMonto(26)?.cuotas).toBe(2);
+    // Tabla nueva (04/12): 51-75 en 3 cuotas con 10 %, 76-120 en 5 con 20 %
+    expect(tramoDelMonto(51)).toMatchObject({ cuotas: 3, inicial_porcentaje: 10 });
+    expect(tramoDelMonto(75)).toMatchObject({ cuotas: 3, inicial_porcentaje: 10 });
+    expect(tramoDelMonto(76)).toMatchObject({ cuotas: 5, inicial_porcentaje: 20 });
     expect(tramoDelMonto(120)?.cuotas).toBe(5);
     expect(tramoDelMonto(121)?.cuotas).toBe(6);
     expect(tramoDelMonto(1000)?.cuotas).toBe(24);
     expect(tramoDelMonto(1001)?.cuotas).toBe(30);
+  });
+
+  it('un monto con centavos entre dos tramos cae en el siguiente', () => {
+    expect(tramoDelMonto(25.5)?.cuotas).toBe(2);
+    expect(tramoDelMonto(75.5)?.cuotas).toBe(5);
+    expect(tramoDelMonto(1000.01)?.cuotas).toBe(30);
+    expect(tramoDelMonto(4.99)).toBeNull();
   });
 
   it('fuera de la tabla no hay préstamo', () => {
