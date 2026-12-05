@@ -14,6 +14,7 @@ import { resolverTasa } from '../services/tasaCambioService';
 import { exigirReversoDelDia } from '../utils/reversoDelDia';
 import { fechaDia } from '../utils/fechaDia';
 import {
+  registrarAporte,
   registrarEgreso,
   registrarIngreso,
   reversarMovimiento,
@@ -313,17 +314,8 @@ const egresoSchema = z.object({
   concepto_id: z.number().int().positive(),
   socio_id: z.number().int().positive(),
   beneficiario_id: z.number().int().positive().optional().nullable(),
-  // Con facturas (04/12) el gasto total es su suma y este campo no hace falta
-  gasto_total_bs: z.number().positive('El monto del gasto debe ser mayor que cero').optional(),
-  facturas: z
-    .array(
-      z.object({
-        numero: z.string().trim().max(50).optional().default(''),
-        monto_bs: z.number().positive('Cada factura debe tener su monto'),
-      })
-    )
-    .max(50)
-    .optional(),
+  gasto_total_bs: z.number().positive('El monto del gasto debe ser mayor que cero'),
+  factura_numero: z.string().trim().max(50).optional().nullable(),
   // Sin porcentaje: el que vale es el del concepto (28/11)
   descripcion: z.string().trim().min(3, 'Escriba el motivo del aporte').max(1000),
 });
@@ -336,8 +328,8 @@ router.post('/egresos', authorize('fondo', 'create'), async (req: Request, res: 
         conceptoId: d.concepto_id,
         socioId: d.socio_id,
         beneficiarioId: d.beneficiario_id,
-        gastoTotalBs: d.gasto_total_bs ?? 0,
-        facturas: d.facturas,
+        gastoTotalBs: d.gasto_total_bs,
+        facturaNumero: d.factura_numero,
         descripcion: d.descripcion,
         usuarioId: req.user!.userId,
       });
@@ -345,6 +337,49 @@ router.post('/egresos', authorize('fondo', 'create'), async (req: Request, res: 
       return creado;
     });
     res.status(201).json({ success: true, data: m });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Aporte con varios ítems (04/12): cada factura con su concepto y su porcentaje
+const aporteSchema = z.object({
+  socio_id: z.number().int().positive(),
+  beneficiario_id: z.number().int().positive().optional().nullable(),
+  descripcion: z.string().trim().min(3, 'Escriba el motivo del aporte').max(1000),
+  items: z
+    .array(
+      z.object({
+        concepto_id: z.number().int().positive('Elija el concepto de cada ítem'),
+        gasto_bs: z.number().positive('Cada ítem debe tener el monto de su factura'),
+        factura_numero: z.string().trim().max(50).optional().nullable(),
+      })
+    )
+    .min(1, 'Agregue al menos un ítem al aporte')
+    .max(50),
+});
+
+router.post('/aportes', authorize('fondo', 'create'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const d = cuerpo(aporteSchema, req);
+    const items = await prisma.$transaction(async (tx) => {
+      const creados = await registrarAporte(tx, {
+        socioId: d.socio_id,
+        beneficiarioId: d.beneficiario_id,
+        descripcion: d.descripcion,
+        usuarioId: req.user!.userId,
+        items: d.items.map((i) => ({ conceptoId: i.concepto_id, gastoBs: i.gasto_bs, facturaNumero: i.factura_numero })),
+      });
+      await registrarAuditoria(tx, {
+        req,
+        accion: 'EGRESO_FONDO',
+        modulo: 'fondo',
+        registro_id: creados[0]!.id,
+        despues: { items: creados.map((c) => ({ id: c.id, concepto: c.concepto.nombre, monto_bs: c.monto_bs })) },
+      });
+      return creados;
+    });
+    res.status(201).json({ success: true, data: items });
   } catch (error) {
     next(error);
   }

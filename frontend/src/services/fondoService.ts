@@ -43,8 +43,9 @@ export interface MovimientoFondo {
   gasto_total_bs: string | number | null
   porcentaje: string | number | null
   a_cargo_socio_bs: string | number | null
-  /** Facturas que cubre el aporte (04/12) */
-  facturas?: { numero: string; monto_bs: number }[] | null
+  /** Ítems del mismo aporte: todos llevan el id del primero (04/12) */
+  grupo_id?: number | null
+  factura_numero?: string | null
   reversado: boolean
   motivo_reverso: string | null
   concepto: { nombre: string; tipo: TipoMovimientoFondo }
@@ -99,10 +100,16 @@ export const registrarEgreso = async (d: {
   socio_id: number
   beneficiario_id?: number | null
   gasto_total_bs: number
-  /** Las facturas del gasto (04/12): el gasto total es su suma */
-  facturas?: { numero: string; monto_bs: number }[]
   descripcion: string
 }) => datos<MovimientoFondo>(await apiClient.post('/fondo/egresos', d))
+
+/** Aporte con varios ítems, cada uno con su concepto y su factura (04/12) */
+export const registrarAporte = async (d: {
+  socio_id: number
+  beneficiario_id?: number | null
+  descripcion: string
+  items: { concepto_id: number; gasto_bs: number; factura_numero?: string | null }[]
+}) => datos<MovimientoFondo[]>(await apiClient.post('/fondo/aportes', d))
 
 export const reversar = async (id: number, motivo: string) => {
   await apiClient.post(`/fondo/movimientos/${id}/reversar`, { motivo })

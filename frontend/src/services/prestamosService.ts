@@ -153,6 +153,8 @@ export interface Prestamo {
   inicial_efectivo_usd?: string | number
   /** Aval de retiro del trabajador que lo respalda (04/12) */
   aval_retiro_usd?: string | number
+  /** Ahorro propio bloqueado como garantía (desde la solicitud, 04/12) */
+  garantia_propia_usd?: string | number
   estado: EstadoPrestamo
   fecha_solicitud?: string | null
   fecha_aprobacion?: string | null

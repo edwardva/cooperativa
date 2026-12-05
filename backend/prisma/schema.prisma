@@ -1619,8 +1619,10 @@ model FondoMovimiento {
   gasto_total_bs   Decimal?            @db.Decimal(14, 2)
   porcentaje       Decimal?            @db.Decimal(5, 2)
   a_cargo_socio_bs Decimal?            @db.Decimal(14, 2)
-  /// Facturas que cubre el aporte (04/12): [{ numero, monto_bs }]; su suma es el gasto total
-  facturas         Json?
+  /// Aporte de varios ítems (04/12): todos llevan el id del primero
+  grupo_id         Int?
+  /// N° de la factura del ítem
+  factura_numero   String?             @db.VarChar(50)
   usuario_id       Int
   reversado        Boolean             @default(false)
   fecha_reverso    DateTime?
@@ -1635,5 +1637,6 @@ model FondoMovimiento {
   @@index([fecha])
   @@index([socio_id])
   @@index([tipo, reversado])
+  @@index([grupo_id])
   @@map("fondo_movimientos")
 }

@@ -360,6 +360,23 @@ async function prestamoConResumen(id: number) {
  * Es lo que pasa al otorgarlo, cuando el socio lo cubre con su propio ahorro, y
  * lo que pasa al aprobarlo en la reunión de los martes, cuando no lo cubre.
  */
+/**
+ * La inicial se paga en la moneda del préstamo, nunca mezclando (04/12): en
+ * divisas sólo dólares, en bolívares sólo bolívares. El ahorro que la cubre
+ * sale de las cuentas de esa misma moneda (garantiaPrestamoService).
+ */
+function exigirInicialEnSuMoneda(
+  tipo: { nombre: string; moneda: 'BS' | 'USD' },
+  inicial: { efectivo_usd: number; efectivo_bs: number }
+): void {
+  if (tipo.moneda === 'USD' && inicial.efectivo_bs > 0) {
+    throw new BadRequestError(`${tipo.nombre} es en divisas: la inicial no se paga en bolívares`);
+  }
+  if (tipo.moneda === 'BS' && inicial.efectivo_usd > 0) {
+    throw new BadRequestError(`${tipo.nombre} es en bolívares: la inicial no se paga en divisas`);
+  }
+}
+
 async function entregarPrestamo(
   tx: Prisma.TransactionClient,
   prestamoId: number,
@@ -397,9 +414,13 @@ async function entregarPrestamo(
     sinInicial,
   });
 
-  // Un préstamo en divisas no lleva inicial en bolívares (01/12)
-  if (prestamo.tipo_prestamo.moneda === 'USD' && inicial.efectivo_bs > 0) {
-    throw new BadRequestError(`${prestamo.tipo_prestamo.nombre} es en divisas: la inicial no se paga en bolívares`);
+  exigirInicialEnSuMoneda(prestamo.tipo_prestamo, inicial);
+
+  // Lo que se bloqueó del socio al solicitarlo (04/12) se suelta y se vuelve a
+  // calcular con la inicial con la que se entrega
+  if (prestamo.estado === 'solicitado') {
+    const yaBloqueado = redondear(Number(prestamo.inicial_ahorro_usd) + Number(prestamo.garantia_propia_usd));
+    if (yaBloqueado > 0) await desbloquearAhorro(tx, prestamo.socio_id, yaBloqueado, tasaCambio, divisas);
   }
 
   // La inicial se paga al llevarse el producto: con ahorro en divisas, en
@@ -678,9 +699,7 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
       }
     }
 
-    if (tipo.moneda === 'USD' && datos.inicial_efectivo_bs > 0) {
-      throw new BadRequestError(`${tipo.nombre} es en divisas: la inicial no se paga en bolívares`);
-    }
+    exigirInicialEnSuMoneda(tipo, { efectivo_usd: datos.inicial_efectivo_usd, efectivo_bs: datos.inicial_efectivo_bs });
     const fechaEntrega = fechaDia(datos.fecha_desembolso.slice(0, 10), 'La fecha de entrega');
     const tasaCambio = await obtenerTasaActual();
     const inicialEfectivoUsd = redondear(datos.inicial_efectivo_usd + datos.inicial_efectivo_bs / tasaCambio);
@@ -808,6 +827,21 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
             monto_bloqueado_usd: monto,
             monto_bloqueado_bs: redondear(monto * tasaCambio),
           },
+        });
+      }
+
+      // En solicitud (04/12): el ahorro del socio se bloquea ya, como el de los
+      // fiadores. Lo de la inicial con ahorro y la garantía de lo que va a deber.
+      // Al aprobarlo se recalcula; al rechazarlo se libera.
+      if (requiereAprobacion) {
+        const inicialAhorro = tipo.sin_inicial ? 0 : redondear(inicialConAhorro);
+        const garantia = redondear(
+          Math.max(0, Math.min(ahorroDisponible - inicialAhorro, condiciones.financiado_usd - inicialAhorro - aval))
+        );
+        await bloquearAhorro(tx, datos.socio_id, redondear(inicialAhorro + garantia), tasaCambio, 'socio', divisas);
+        await tx.prestamo.update({
+          where: { id: creado.id },
+          data: { inicial_ahorro_usd: inicialAhorro, garantia_propia_usd: garantia },
         });
       }
 
@@ -980,6 +1014,14 @@ export const rechazarPrestamo = async (req: Request, res: Response): Promise<voi
       }
 
       const liberados: Array<{ socio_id: number; usd: number }> = [];
+      // Lo que se bloqueó del socio al solicitarlo (04/12)
+      const propio = redondear(Number(prestamo.inicial_ahorro_usd) + Number(prestamo.garantia_propia_usd));
+      if (propio > 0) {
+        liberados.push({
+          socio_id: prestamo.socio_id,
+          usd: await desbloquearAhorro(tx, prestamo.socio_id, propio, tasaCambio, prestamo.tipo_prestamo.respaldo_divisas),
+        });
+      }
       for (const fiador of prestamo.fiadores) {
         const bloqueado = Number(fiador.monto_bloqueado_usd);
         const usd =
@@ -998,6 +1040,8 @@ export const rechazarPrestamo = async (req: Request, res: Response): Promise<voi
         data: {
           estado: 'cancelado',
           observaciones_aprobacion: `Solicitud rechazada: ${validacion.data.motivo}`,
+          inicial_ahorro_usd: 0,
+          garantia_propia_usd: 0,
         },
       });
 
@@ -1484,7 +1528,8 @@ export const fichaFiador = async (req: Request, res: Response): Promise<void> =>
         bloqueado_usd: redondear(bloqueado),
         disponible_usd: redondear(Math.max(0, saldo - bloqueado)),
         // En un préstamo en divisas sólo se fía con la cuenta en divisas (03/12)
-        cuenta_para_respaldo: !soloDivisas || c.tipo_cuenta.moneda === 'usd',
+        // Sólo las de la moneda del préstamo (04/12)
+        cuenta_para_respaldo: c.tipo_cuenta.moneda === (soloDivisas ? 'usd' : 'bs'),
       };
     });
     const queRespaldan = cuentas.filter((c) => c.cuenta_para_respaldo);

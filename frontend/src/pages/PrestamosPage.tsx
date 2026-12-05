@@ -199,6 +199,7 @@ export default function PrestamosPage() {
     // Cómo paga la inicial cambia lo que debe (03/12): lo de su bolsillo se
     // descuenta del préstamo, lo cubierto con ahorro no
     const escribioInicial = inicialAhorro !== '' || inicialEfectivo !== '' || inicialBs !== ''
+    const tipoMoneda = tipos.find((x) => x.id === Number(tipoId))?.moneda
     const t = window.setTimeout(async () => {
       try {
         const r = await prestamosService.simular({
@@ -208,8 +209,8 @@ export default function PrestamosPage() {
           ...(escribioInicial
             ? {
                 inicial_ahorro_usd: parseFloat(inicialAhorro) || 0,
-                inicial_efectivo_usd: parseFloat(inicialEfectivo) || 0,
-                inicial_efectivo_bs: parseFloat(inicialBs) || 0,
+                inicial_efectivo_usd: tipoMoneda === 'USD' ? parseFloat(inicialEfectivo) || 0 : 0,
+                inicial_efectivo_bs: tipoMoneda === 'USD' ? 0 : parseFloat(inicialBs) || 0,
               }
             : {}),
         })
@@ -223,7 +224,7 @@ export default function PrestamosPage() {
       }
     }, 350)
     return () => window.clearTimeout(t)
-  }, [tipoId, monto, fechaDesembolso, inicialAhorro, inicialEfectivo, inicialBs])
+  }, [tipoId, tipos, monto, fechaDesembolso, inicialAhorro, inicialEfectivo, inicialBs])
 
   /**
    * Por expediente primero, que es como se trabaja en la oficina (01/12); si
@@ -337,7 +338,7 @@ export default function PrestamosPage() {
           .filter((f) => parseFloat(f.monto) > 0)
           .map((f) => ({ socio_id: f.socio.id, monto_garantizado_usd: parseFloat(f.monto) })),
         inicial_ahorro_usd: sinInicial ? 0 : parseFloat(inicialAhorro) || 0,
-        inicial_efectivo_usd: sinInicial ? 0 : parseFloat(inicialEfectivo) || 0,
+        inicial_efectivo_usd: sinInicial || tipoElegido?.moneda !== 'USD' ? 0 : parseFloat(inicialEfectivo) || 0,
         inicial_efectivo_bs: sinInicial || tipoElegido?.moneda === 'USD' ? 0 : parseFloat(inicialBs) || 0,
         aval_retiro_usd: usaAval ? parseFloat(avalUsado) || 0 : 0,
         // Línea blanca no lleva fiadores, ni el trabajador en gastos médicos
@@ -369,7 +370,8 @@ export default function PrestamosPage() {
       const r = await prestamosService.aprobarPrestamo(detalle.id, {
         fecha_entrega: fechaEntrega,
         inicial_ahorro_usd: detalle.tipo_prestamo.sin_inicial ? 0 : parseFloat(aprobInicialAhorro) || 0,
-        inicial_efectivo_usd: detalle.tipo_prestamo.sin_inicial ? 0 : parseFloat(aprobInicialEfectivo) || 0,
+        inicial_efectivo_usd:
+          detalle.tipo_prestamo.sin_inicial || detalle.tipo_prestamo.moneda !== 'USD' ? 0 : parseFloat(aprobInicialEfectivo) || 0,
         inicial_efectivo_bs: detalle.tipo_prestamo.sin_inicial || detalle.tipo_prestamo.moneda === 'USD' ? 0 : parseFloat(aprobInicialBs) || 0,
       })
       if (!r.success) throw new Error('No fue posible aprobar el prestamo')
@@ -844,7 +846,7 @@ export default function PrestamosPage() {
                     {simulacion.sin_inicial ? (
                       <div>
                         <p className="text-xs text-neutral-600">
-                          {simulacion.respaldo_divisas ? 'Respaldo en divisas' : 'Respaldo con ahorro'}
+                          {simulacion.respaldo_divisas ? 'Respaldo en divisas' : 'Respaldo en bolívares'}
                         </p>
                         <p className="text-xl font-bold text-neutral-900">${money(simulacion.monto_usd)}</p>
                         <p className="text-xs text-neutral-500">el 100% del monto</p>
@@ -904,9 +906,9 @@ export default function PrestamosPage() {
                   <p className="font-semibold uppercase tracking-wide text-neutral-500">Sin inicial</p>
                   <p className="mt-1">
                     El 100% (${money(simulacion.monto_usd)}) lo respalda el ahorro
-                    {simulacion.respaldo_divisas ? ' en divisas' : ''} del socio, que queda bloqueado mientras el
+                    {simulacion.respaldo_divisas ? ' en divisas' : ' en bolívares'} del socio, que queda bloqueado mientras el
                     préstamo esté vigente. Si no le alcanza, la diferencia la cubren los fiadores con su ahorro
-                    {simulacion.respaldo_divisas ? ' en divisas' : ''}, cada uno con el monto que decida.
+                    {simulacion.respaldo_divisas ? ' en divisas' : ' en bolívares'}, cada uno con el monto que decida.
                   </p>
                 </div>
               )}
@@ -929,14 +931,19 @@ export default function PrestamosPage() {
                     </li>
                   </ul>
                   <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {/* Siempre en la moneda del préstamo, nunca mezclando (04/12) */}
                     <label className={labelClass}>
-                      <span className="mb-1.5 block">Con su ahorro (USD)</span>
+                      <span className="mb-1.5 block">
+                        Con su ahorro en {tipoElegido?.moneda === 'USD' ? 'divisas' : 'bolívares'} (USD)
+                      </span>
                       <input type="number" min={0} step="0.01" value={inicialAhorro} onChange={(e) => setInicialAhorro(e.target.value)} className={controlClass} />
                     </label>
-                    <label className={labelClass}>
-                      <span className="mb-1.5 block">De su bolsillo (USD)</span>
-                      <input type="number" min={0} step="0.01" value={inicialEfectivo} onChange={(e) => setInicialEfectivo(e.target.value)} className={controlClass} />
-                    </label>
+                    {tipoElegido?.moneda === 'USD' && (
+                      <label className={labelClass}>
+                        <span className="mb-1.5 block">De su bolsillo en divisas (USD)</span>
+                        <input type="number" min={0} step="0.01" value={inicialEfectivo} onChange={(e) => setInicialEfectivo(e.target.value)} className={controlClass} />
+                      </label>
+                    )}
                     {tipoElegido?.moneda !== 'USD' && (
                       <label className={labelClass}>
                         <span className="mb-1.5 block">De su bolsillo en bolivares (Bs)</span>
@@ -1047,7 +1054,7 @@ export default function PrestamosPage() {
                                 {' · '}
                                 <span className="text-emerald-700">
                                   Disponible ${money(f.disponible_usd)}
-                                  {enDivisas ? ' en divisas' : ''}
+                                  {enDivisas ? ' en divisas' : ' en bolívares'}
                                 </span>
                                 {parseFloat(f.monto) > (f.disponible_usd ?? 0) + 0.009 && (
                                   <span className="ml-1 font-medium text-red-600">no le alcanza</span>
@@ -1294,8 +1301,11 @@ export default function PrestamosPage() {
                       {detalle.tipo_prestamo.sin_inicial
                         ? 'no lleva inicial,'
                         : `se cobra la inicial de $${money(detalle.inicial_usd ?? 0)},`}{' '}
-                      se bloquea el ahorro del socio y queda el plan de {detalle.cantidad_cuotas ?? 0} cuotas. Lo que respalda cada
-                      fiador ya está bloqueado en su cuenta; si no se aprueba, al rechazarla se les libera.
+                      y queda el plan de {detalle.cantidad_cuotas ?? 0} cuotas. El ahorro del socio
+                      {Number(detalle.inicial_ahorro_usd ?? 0) + Number(detalle.garantia_propia_usd ?? 0) > 0 &&
+                        ` ($${money(Number(detalle.inicial_ahorro_usd ?? 0) + Number(detalle.garantia_propia_usd ?? 0))})`}{' '}
+                      y lo que respalda cada fiador ya están bloqueados desde la solicitud; si no se aprueba, al rechazarla
+                      se liberan.
                     </p>
                     <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <label className={labelClass}>
@@ -1304,13 +1314,15 @@ export default function PrestamosPage() {
                       </label>
                       {!detalle.tipo_prestamo.sin_inicial && (
                         <label className={labelClass}>
-                          <span className="mb-1.5 block">Inicial con ahorro (USD)</span>
+                          <span className="mb-1.5 block">
+                            Inicial con ahorro en {detalle.tipo_prestamo.moneda === 'USD' ? 'divisas' : 'bolívares'} (USD)
+                          </span>
                           <input type="number" min={0} step="0.01" value={aprobInicialAhorro} onChange={(e) => setAprobInicialAhorro(e.target.value)} className={controlClass} />
                         </label>
                       )}
-                      {!detalle.tipo_prestamo.sin_inicial && (
+                      {!detalle.tipo_prestamo.sin_inicial && detalle.tipo_prestamo.moneda === 'USD' && (
                         <label className={labelClass}>
-                          <span className="mb-1.5 block">Inicial de su bolsillo (USD)</span>
+                          <span className="mb-1.5 block">Inicial de su bolsillo en divisas (USD)</span>
                           <input type="number" min={0} step="0.01" value={aprobInicialEfectivo} onChange={(e) => setAprobInicialEfectivo(e.target.value)} className={controlClass} />
                         </label>
                       )}
