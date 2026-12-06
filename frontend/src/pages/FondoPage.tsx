@@ -17,7 +17,15 @@ import { esReversableHoy } from '../utils/reversoDelDia'
 import { Modal } from '../components/ui/Modal'
 import { PrintableListado } from '../components/print/PrintableListado'
 import * as fondoService from '../services/fondoService'
-import type { BeneficiarioFondo, ConceptoFondo, MovimientoFondo, ParentescoFondo, ResumenFondo } from '../services/fondoService'
+import type {
+  AbonoReintegro,
+  BeneficiarioFondo,
+  ConceptoFondo,
+  MovimientoFondo,
+  ParentescoFondo,
+  PrestamoReintegro,
+  ResumenFondo,
+} from '../services/fondoService'
 import * as sociosService from '../services/sociosService'
 import type { Socio } from '../services/sociosService'
 import { getErrorMessage } from '../services/api'
@@ -244,7 +252,7 @@ export default function FondoPage() {
   const reversar = async (m: MovimientoFondo) => {
     const motivo = window.prompt(
       m.grupo_id
-        ? `El movimiento N° ${m.id} es parte de un aporte con varios ítems: se reversa el aporte completo. Motivo:`
+        ? `El movimiento N° ${m.id} es parte de un aporte: se reversa el aporte completo y, si se abonó a un préstamo de gastos médicos, también ese abono. Motivo:`
         : `Motivo para reversar el movimiento N° ${m.id}:`
     )
     if (!motivo || motivo.trim().length < 5) return
@@ -304,6 +312,14 @@ export default function FondoPage() {
   const [errorItem, setErrorItem] = useState('')
   // Los ítems del aporte recién entregado, para su comprobante
   const [itemsAporte, setItemsAporte] = useState<MovimientoFondo[]>([])
+  // Gastos médicos (05/12): el reintegro se abona al préstamo abierto del
+  // trabajador, que así lo salda para poder sacar otro
+  const [prestamoReintegro, setPrestamoReintegro] = useState<PrestamoReintegro | null>(null)
+  const [abonarPrestamo, setAbonarPrestamo] = useState(true)
+  const [abonoAporte, setAbonoAporte] = useState<AbonoReintegro | null>(null)
+  // El abono se ve en el comprobante del aporte recién entregado
+  const abonoComprobante =
+    abonoAporte && comprobante?.grupo_id && itemsAporte.some((i) => i.grupo_id === comprobante.grupo_id) ? abonoAporte : null
   // Los ítems del aporte del comprobante abierto: los recién entregados, o los
   // del mismo grupo en el listado de movimientos o en el historial (04/12)
   const itemsComprobante = useMemo(() => {
@@ -318,13 +334,18 @@ export default function FondoPage() {
   const elegirSocio = async (s: Socio) => {
     setSocio(s)
     setErrorForm('')
+    setPrestamoReintegro(null)
     try {
-      const [f, h] = await Promise.all([
+      const [f, h, p] = await Promise.all([
         fondoService.obtenerBeneficiarios(s.id),
         fondoService.obtenerMovimientos({ socio_id: s.id, tipo: 'egreso' }),
+        // Sin permiso de aportes no hace falta: sólo se usa al entregar uno
+        puedeRegistrar && s.es_trabajador_triunfo ? fondoService.obtenerPrestamoReintegro(s.id) : Promise.resolve(null),
       ])
       setFamiliares(f)
       setHistorial(h.movimientos)
+      setPrestamoReintegro(p)
+      setAbonarPrestamo(true)
     } catch (err) {
       setError(getErrorMessage(err) || 'No se pudo cargar al trabajador')
     }
@@ -370,9 +391,11 @@ export default function FondoPage() {
         beneficiario_id: ayuda.beneficiario_id ? Number(ayuda.beneficiario_id) : null,
         descripcion: ayuda.motivo.trim(),
         items: items.map((i) => ({ concepto_id: i.concepto.id, gasto_bs: i.gasto, factura_numero: i.factura || null })),
+        abonar_prestamo_id: prestamoReintegro && abonarPrestamo ? prestamoReintegro.id : null,
       })
-      setItemsAporte(creados)
-      if (creados[0]) setComprobante(creados[0])
+      setItemsAporte(creados.items)
+      setAbonoAporte(creados.abono)
+      if (creados.items[0]) setComprobante(creados.items[0])
       setRecienRegistrado(true)
       setAyuda({ beneficiario_id: '', motivo: '' })
       setItems([])
@@ -514,6 +537,17 @@ export default function FondoPage() {
                   { label: 'Trabajador', value: comprobante.socio ? `${comprobante.socio.apellido}, ${comprobante.socio.nombre} (Exp. ${comprobante.socio.codigo_socio})` : '' },
                   { label: 'Para', value: comprobante.beneficiario ? `${comprobante.beneficiario.apellido}, ${comprobante.beneficiario.nombre}`.toUpperCase() + ` (${nombreParentesco(comprobante.beneficiario.parentesco)})` : 'El mismo trabajador' },
                   { label: 'Motivo', value: comprobante.descripcion ?? '' },
+                  ...(abonoComprobante
+                    ? [
+                        {
+                          label: 'Abonado al préstamo',
+                          value:
+                            `${abonoComprobante.numero_prestamo}: Bs ${money(abonoComprobante.monto_bs)} ($${money(abonoComprobante.monto_usd)})` +
+                            (abonoComprobante.saldado ? ' · SALDADO' : ''),
+                        },
+                        { label: 'Se le entrega', value: `Bs ${money(abonoComprobante.entregar_bs)}` },
+                      ]
+                    : []),
                 ]
           }
           // Sin "A cargo del trabajador" (28/11): el comprobante es del dinero
@@ -676,6 +710,23 @@ export default function FondoPage() {
                   )}
                 </dd>
               </div>
+              {abonoComprobante && (
+                <>
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-neutral-500">Abonado al préstamo {abonoComprobante.numero_prestamo}</dt>
+                    <dd className="text-right font-medium text-neutral-900">
+                      Bs {money(abonoComprobante.monto_bs)} (${money(abonoComprobante.monto_usd)})
+                    </dd>
+                  </div>
+                  {abonoComprobante.saldado && (
+                    <p className="text-right text-xs font-semibold text-emerald-700">Préstamo saldado: ya puede sacar otro</p>
+                  )}
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-neutral-500">Se le entrega</dt>
+                    <dd className="text-right font-semibold text-neutral-900">Bs {money(abonoComprobante.entregar_bs)}</dd>
+                  </div>
+                </>
+              )}
             </dl>
             <p className="text-center text-sm text-neutral-600">¿Desea imprimir el comprobante?</p>
           </div>
@@ -1008,9 +1059,32 @@ export default function FondoPage() {
                     )}
                   </div>
                 )}
+                {prestamoReintegro && (
+                  <label className="mt-4 flex items-start gap-3 rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-4 w-4"
+                      checked={abonarPrestamo}
+                      onChange={(e) => setAbonarPrestamo(e.target.checked)}
+                    />
+                    <span>
+                      <span className="font-semibold">
+                        Abonar el reintegro al préstamo {prestamoReintegro.numero_prestamo} de {prestamoReintegro.tipo}
+                      </span>
+                      <span className="block text-sky-800">
+                        Debe hoy ${money(prestamoReintegro.deuda_usd)}
+                        {resumen && ` (Bs ${money(prestamoReintegro.deuda_usd * resumen.tasa)})`}. Lo que pone el fondo se
+                        abona al préstamo en vez de entregarse; si alcanza para saldarlo, el resto se le entrega y puede sacar
+                        otro. No pasa por caja.
+                      </span>
+                    </span>
+                  </label>
+                )}
                 {errorForm && <p className="mt-3 text-sm text-red-600">{errorForm}</p>}
                 <div className="mt-5 flex justify-end">
-                  <Button onClick={() => void guardarAyuda()} disabled={guardando || noEsTrabajador}>{guardando ? 'Guardando...' : 'Entregar aporte'}</Button>
+                  <Button onClick={() => void guardarAyuda()} disabled={guardando || noEsTrabajador}>
+                    {guardando ? 'Guardando...' : prestamoReintegro && abonarPrestamo ? 'Registrar y abonar al préstamo' : 'Entregar aporte'}
+                  </Button>
                 </div>
               </Card>
             )}

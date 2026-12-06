@@ -9,9 +9,13 @@
 // préstamo sin liberar a los fiadores y no marcaba ninguna cuota. Todo lo
 // común vive aquí.
 
-import type { Prisma } from '@prisma/client';
-import { estadosDeCuotas } from '../utils/amortizacion';
+import type { Prestamo, AbonoPrestamo, Prisma } from '@prisma/client';
+import { prisma } from '../lib/prisma';
+import { BadRequestError, NotFoundError } from '../middleware/errorHandler';
+import { calcularMora, distribuirAbono, estadosDeCuotas } from '../utils/amortizacion';
+import { situacionDeAtraso } from '../utils/planPrestamo';
 import { desbloquearAhorro } from './garantiaPrestamoService';
+import { ponerInteresAlDia, usaInteresDiario } from './interesPrestamoService';
 
 const redondear = (valor: number): number => Math.round(valor * 100) / 100;
 
@@ -122,4 +126,206 @@ export const ajustarGarantias = async (
     await desbloquearAhorro(tx, prestamo.socio_id, propioBloqueado, tasa, divisas);
     await tx.prestamo.update({ where: { id: prestamoId }, data: { garantias_liberadas: true } });
   }
+};
+
+/**
+ * Pone al día la situación del préstamo: marca las cuotas vencidas y, en los
+ * préstamos anteriores al cálculo nuevo, recalcula la mora.
+ *
+ * Con el cálculo confirmado por la cooperativa NO hay recargo por atraso: el
+ * interés ya corre por día sobre el saldo, a los 21 días de la cuota más vieja
+ * impaga el socio recibe un aviso y a los 30 queda moroso.
+ */
+export const actualizarMoraYCuotas = async (prestamoId: number): Promise<number> => {
+  const prestamo = await prisma.prestamo.findUnique({
+    where: { id: prestamoId },
+    include: { tipo_prestamo: true, plan_pagos: true },
+  });
+  if (!prestamo) throw new NotFoundError('Préstamo no encontrado');
+
+  const hoy = new Date();
+  const vencidas = prestamo.plan_pagos.filter(
+    (c) => c.estado !== 'pagada' && c.fecha_vencimiento < hoy
+  );
+
+  // Las cuotas pendientes que ya pasaron su fecha quedan marcadas
+  const porMarcar = vencidas.filter((c) => c.estado === 'pendiente').map((c) => c.id);
+  if (porMarcar.length > 0) {
+    await prisma.planPago.updateMany({ where: { id: { in: porMarcar } }, data: { estado: 'vencida' } });
+  }
+
+  if (usaInteresDiario(prestamo)) {
+    await ponerInteresAlDia(prisma, prestamo);
+    const { situacion } = situacionDeAtraso(
+      prestamo.plan_pagos.map((c) => ({ fecha_vencimiento: c.fecha_vencimiento, pagada: c.estado === 'pagada' })),
+      hoy
+    );
+    await prisma.prestamo.update({
+      where: { id: prestamoId },
+      data: {
+        saldo_mora_usd: 0,
+        saldo_mora_bs: 0,
+        ...(prestamo.estado === 'activo' && situacion === 'moroso' ? { estado: 'moroso' as const } : {}),
+        ...(prestamo.estado === 'moroso' && situacion !== 'moroso' ? { estado: 'activo' as const } : {}),
+      },
+    });
+    return 0;
+  }
+
+  const mora = calcularMora(
+    vencidas.map((c) => ({
+      monto_total_usd: Number(c.monto_total_usd),
+      fecha_vencimiento: c.fecha_vencimiento,
+    })),
+    Number(prestamo.tipo_prestamo.tasa_mora_mensual),
+    hoy
+  );
+
+  const tasa = Number(prestamo.tasa_cambio_inicial);
+  await prisma.prestamo.update({
+    where: { id: prestamoId },
+    data: {
+      saldo_mora_usd: mora,
+      saldo_mora_bs: redondear(mora * tasa),
+      // Con cuotas vencidas el préstamo pasa a moroso; sin ellas vuelve a activo
+      ...(prestamo.estado === 'activo' && vencidas.length > 0 ? { estado: 'moroso' as const } : {}),
+      ...(prestamo.estado === 'moroso' && vencidas.length === 0 ? { estado: 'activo' as const } : {}),
+    },
+  });
+
+  return mora;
+};
+
+/**
+ * Aplica un abono al préstamo (ya leído con el socio bloqueado): mora →
+ * interés → capital, marca las cuotas cubiertas, salda si llega a cero y
+ * libera garantías. Lo usan el abono directo y el reintegro del Fondo (05/12).
+ * Un abono mayor que la deuda se rechaza: quien llama decide cuánto abonar.
+ */
+export const aplicarAbono = async (
+  tx: Prisma.TransactionClient,
+  prestamo: Prestamo,
+  datos: {
+    montoUsd: number;
+    tasa: number;
+    concepto: string;
+    usuarioId: number;
+    cajaId?: number | null;
+    /** Aporte del Fondo de trabajadores que lo pagó (05/12) */
+    fondoGrupoId?: number | null;
+  }
+) => {
+  // El interés corre por día: se suma lo que va hasta hoy antes de repartir
+  const { saldo_interes_usd: saldoInteres } = await ponerInteresAlDia(tx, prestamo);
+
+  const reparto = distribuirAbono(
+    datos.montoUsd,
+    Number(prestamo.saldo_mora_usd),
+    saldoInteres,
+    Number(prestamo.saldo_capital_usd)
+  );
+
+  if (reparto.sobrante > 0) {
+    throw new BadRequestError(
+      `El abono excede la deuda en $${reparto.sobrante}. La deuda total es $${redondear(
+        Number(prestamo.saldo_mora_usd) + saldoInteres + Number(prestamo.saldo_capital_usd)
+      )}`
+    );
+  }
+
+  const abono = await tx.abonoPrestamo.create({
+    data: {
+      prestamo_id: prestamo.id,
+      monto_usd: datos.montoUsd,
+      monto_bs: redondear(datos.montoUsd * datos.tasa),
+      tasa_cambio: datos.tasa,
+      aplicado_capital_usd: reparto.capital,
+      aplicado_capital_bs: redondear(reparto.capital * datos.tasa),
+      aplicado_interes_usd: reparto.interes,
+      aplicado_interes_bs: redondear(reparto.interes * datos.tasa),
+      aplicado_mora_usd: reparto.mora,
+      aplicado_mora_bs: redondear(reparto.mora * datos.tasa),
+      concepto: datos.concepto,
+      usuario_id: datos.usuarioId,
+      caja_id: datos.cajaId ?? null,
+      fondo_grupo_id: datos.fondoGrupoId ?? null,
+    },
+  });
+
+  const nuevoCapital = redondear(Number(prestamo.saldo_capital_usd) - reparto.capital);
+  const nuevoInteres = redondear(saldoInteres - reparto.interes);
+  const nuevaMora = redondear(Number(prestamo.saldo_mora_usd) - reparto.mora);
+  const saldado = nuevoCapital <= 0 && nuevoInteres <= 0 && nuevaMora <= 0;
+
+  await tx.prestamo.update({
+    where: { id: prestamo.id },
+    data: {
+      saldo_capital_usd: Math.max(nuevoCapital, 0),
+      saldo_capital_bs: redondear(Math.max(nuevoCapital, 0) * datos.tasa),
+      saldo_interes_usd: Math.max(nuevoInteres, 0),
+      saldo_interes_bs: redondear(Math.max(nuevoInteres, 0) * datos.tasa),
+      saldo_mora_usd: Math.max(nuevaMora, 0),
+      saldo_mora_bs: redondear(Math.max(nuevaMora, 0) * datos.tasa),
+      fecha_ultimo_abono: new Date(),
+      ...(saldado ? { estado: 'saldado' as const } : {}),
+    },
+  });
+
+  const { cuotas_pagadas } = await sincronizarCuotas(tx, prestamo.id);
+  // Libera de a un fiador, en su orden; al saldar, también el ahorro propio
+  await ajustarGarantias(tx, prestamo.id, datos.tasa);
+
+  return { abono, reparto, saldado, cuotas_pagadas };
+};
+
+/**
+ * Deshace un abono: lo marca reversado y devuelve a la deuda lo que había
+ * aplicado a capital, interés y mora. Quien llama valida si se puede.
+ */
+export const deshacerAbono = async (
+  tx: Prisma.TransactionClient,
+  prestamo: Prestamo,
+  abono: AbonoPrestamo,
+  motivo: string,
+  usuarioId: number
+) => {
+  await tx.abonoPrestamo.update({
+    where: { id: abono.id },
+    data: {
+      reversado: true,
+      fecha_reverso: new Date(),
+      motivo_reverso: motivo,
+      reversado_por: usuarioId,
+    },
+  });
+
+  const tasa = Number(abono.tasa_cambio);
+  const capital = redondear(Number(prestamo.saldo_capital_usd) + Number(abono.aplicado_capital_usd));
+  const interes = redondear(Number(prestamo.saldo_interes_usd) + Number(abono.aplicado_interes_usd));
+  const mora = redondear(Number(prestamo.saldo_mora_usd) + Number(abono.aplicado_mora_usd));
+
+  // Fecha del último abono: la del abono vigente anterior, si queda alguno
+  const anterior = await tx.abonoPrestamo.findFirst({
+    where: { prestamo_id: prestamo.id, reversado: false },
+    orderBy: { fecha_abono: 'desc' },
+    select: { fecha_abono: true },
+  });
+
+  await tx.prestamo.update({
+    where: { id: prestamo.id },
+    data: {
+      saldo_capital_usd: capital,
+      saldo_capital_bs: redondear(capital * tasa),
+      saldo_interes_usd: interes,
+      saldo_interes_bs: redondear(interes * tasa),
+      saldo_mora_usd: mora,
+      saldo_mora_bs: redondear(mora * tasa),
+      fecha_ultimo_abono: anterior?.fecha_abono ?? null,
+      ...(prestamo.estado === 'saldado' ? { estado: 'activo' as const } : {}),
+    },
+  });
+
+  const { cuotas_pagadas } = await sincronizarCuotas(tx, prestamo.id);
+
+  return { capital, interes, mora, cuotas_pagadas };
 };

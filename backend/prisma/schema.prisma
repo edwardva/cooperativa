@@ -981,6 +981,10 @@ model AbonoPrestamo {
   usuario_id Int?
   caja_id    Int?
 
+  /// Reintegro del Fondo de trabajadores (05/12): el aporte (su grupo_id) que
+  /// pagó este abono. No entra por caja y se reversa reversando el aporte.
+  fondo_grupo_id Int?
+
   // Relaciones
   prestamo Prestamo @relation(fields: [prestamo_id], references: [id])
   usuario  Usuario? @relation(fields: [usuario_id], references: [id])
@@ -990,6 +994,7 @@ model AbonoPrestamo {
   @@index([fecha_abono])
   @@index([colecta_id])
   @@index([caja_id])
+  @@index([fondo_grupo_id])
   @@map("abonos_prestamo")
 }
 
