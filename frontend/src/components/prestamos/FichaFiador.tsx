@@ -202,11 +202,11 @@ export function FichaFiador({ socioId, montoInicial = '', faltaCubrir, soloVer, 
                   Tiene ${money(disponible)} disponible{soloDivisas ? ' en su ahorro en divisas' : ''}.
                   {montoNum > 0 &&
                     !excede &&
-                    ` Al fiar $${money(montoNum)} le quedan $${money(disponible - montoNum)} disponibles y $${money(
+                    ` Al afianzar $${money(montoNum)} quedan $${money(disponible - montoNum)} disponibles y $${money(
                       (ficha?.totales.bloqueado_usd ?? 0) + montoNum
                     )} bloqueados.`}
-                  {faltaCubrir != null && faltaCubrir > 0 && ` Falta cubrir $${money(faltaCubrir)} con fiadores.`} No tiene que
-                  respaldar todo lo que tiene; si no alcanza, agregue otro fiador.
+                  {faltaCubrir != null && faltaCubrir > 0 && ` Falta cubrir $${money(faltaCubrir)} con fiadores.`} No es necesario
+                  comprometer todo su ahorro; si el monto no es suficiente, agregue otro fiador.
                 </p>
                 {excede && <p className="mt-1 text-sm text-red-600">Supera lo que tiene disponible.</p>}
               </div>

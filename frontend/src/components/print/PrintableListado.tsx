@@ -71,7 +71,18 @@ export const PrintableListado = ({
         }
 
         @media print {
-          body * {
+          /*
+           * Oculta el resto de la página SOLO si hay un listado en la pestaña
+           * que se está viendo y no se está imprimiendo otro documento (ficha,
+           * recibo, libreta: esos activan print-portal-active). Con las
+           * pestañas de trabajo, las páginas de las pestañas ocultas siguen
+           * montadas y este estilo es global: un "body * { visibility: hidden }"
+           * sin condición dejaba en blanco la ficha de Funeraria, el listado
+           * de Salud o el recibo si la pestaña de Socios estaba abierta (12/12).
+           */
+          /* :where() deja la especificidad en 0, como el "body *" de antes, para
+             que la regla de abajo vuelva a mostrar el listado */
+          :where(body:not(.print-portal-active):has(.cooperativa-print-root:not([aria-hidden="true"] *))) * {
             visibility: hidden;
           }
 

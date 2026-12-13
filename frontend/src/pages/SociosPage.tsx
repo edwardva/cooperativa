@@ -38,6 +38,7 @@ import * as personasService from '../services/personasService'
 import type { ResultadoIdentificacion } from '../services/personasService'
 import { useEnterNavigation } from '../hooks/useEnterNavigation'
 import { usePermissions } from '../store/authStore'
+import { prepararFoto } from '../utils/imagen'
 
 /** Sector: socio particular, con ahorro. Feria: socio de feria, sólo salud */
 type TipoUbicacion = 'sector' | 'feria'
@@ -896,32 +897,35 @@ export const SociosPage = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
 
-  const manejarCambioFoto = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const archivo = e.target.files?.[0]
+  const manejarCambioFoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const entrada = e.target
+    const archivo = entrada.files?.[0]
+    // Limpiar para que se pueda volver a elegir el mismo archivo
+    entrada.value = ''
     if (!archivo) {
       return
     }
 
-    // Validar tipo de archivo
     if (!archivo.type.startsWith('image/')) {
-      setErrorFormulario('El archivo debe ser una imagen')
+      setErrorFormulario('El archivo debe ser una imagen (JPG o PNG)')
       return
     }
 
-    // Validar tamaño (máximo 2MB)
-    if (archivo.size > 2 * 1024 * 1024) {
-      setErrorFormulario('La imagen debe pesar menos de 2MB')
+    if (archivo.size > 10 * 1024 * 1024) {
+      setErrorFormulario('La imagen debe pesar menos de 10 MB')
       return
     }
 
-    // Convertir a base64
-    const reader = new FileReader()
-    reader.onloadend = () => {
-      const base64 = reader.result as string
+    // Se reduce antes de guardarla (ver utils/imagen.ts): así entra en el
+    // límite del servidor aunque venga directo de la cámara del teléfono
+    try {
+      const base64 = await prepararFoto(archivo)
       setFormData((prev) => ({ ...prev, foto: base64 }))
       setFotoPreview(base64)
+      setErrorFormulario('')
+    } catch (err) {
+      setErrorFormulario(err instanceof Error ? err.message : 'No se pudo cargar la imagen')
     }
-    reader.readAsDataURL(archivo)
   }
 
   const eliminarFoto = () => {
@@ -1860,13 +1864,13 @@ export const SociosPage = () => {
                     <input
                       type="file"
                       accept="image/*"
-                      onChange={manejarCambioFoto}
+                      onChange={(e) => void manejarCambioFoto(e)}
                       className="hidden"
                     />
                   </label>
                   
                   <p className="text-xs text-neutral-500 text-center">
-                    Formatos: JPG, PNG, GIF. Máximo 2MB
+                    Formatos: JPG o PNG, hasta 10 MB. Se ajusta al tamaño de la ficha al cargarla
                   </p>
                 </div>
               </div>
