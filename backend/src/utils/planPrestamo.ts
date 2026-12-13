@@ -124,7 +124,7 @@ export const condicionesDelMonto = (
     inicialEnEfectivoUsd === undefined ? inicial : Math.min(Math.max(inicialEnEfectivoUsd, 0), montoUsd);
   const financiado = redondear(montoUsd - descontado);
   if (financiado <= 0) {
-    throw new Error(`Paga de su bolsillo los $${montoUsd} completos: no hace falta préstamo`);
+    throw new Error(`Los recursos propios cubren el monto total de $${montoUsd}: no se requiere préstamo`);
   }
   // Las cuotas, por lo que queda debiendo cuando puso más que la inicial. Si
   // queda por debajo de la tabla, el primer tramo.

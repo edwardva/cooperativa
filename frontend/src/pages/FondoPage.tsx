@@ -621,7 +621,7 @@ export default function FondoPage() {
             Fondo de trabajadores
           </h1>
           <p className="mt-1 text-sm text-neutral-600">
-            Fondo común de los trabajadores de El Triunfo: entra lo que se consigue y sale como aporte a los trabajadores.
+            Fondo común de los trabajadores de El Triunfo: recibe los ingresos que se obtienen y los otorga como aportes a los trabajadores.
           </p>
         </div>
         <Card className="min-w-[16rem] p-4">
@@ -719,10 +719,10 @@ export default function FondoPage() {
                     </dd>
                   </div>
                   {abonoComprobante.saldado && (
-                    <p className="text-right text-xs font-semibold text-emerald-700">Préstamo saldado: ya puede sacar otro</p>
+                    <p className="text-right text-xs font-semibold text-emerald-700">Préstamo saldado: puede solicitar uno nuevo</p>
                   )}
                   <div className="flex justify-between gap-4">
-                    <dt className="text-neutral-500">Se le entrega</dt>
+                    <dt className="text-neutral-500">Monto a entregar</dt>
                     <dd className="text-right font-semibold text-neutral-900">Bs {money(abonoComprobante.entregar_bs)}</dd>
                   </div>
                 </>
@@ -1055,7 +1055,7 @@ export default function FondoPage() {
                       <Bs bs={cubreFondo} usd={usd(cubreFondo)} grande />
                     </div>
                     {resumen && cubreFondo > resumen.saldo_bs && (
-                      <p className="mt-2 text-sm text-red-600">El fondo tiene Bs {money(resumen.saldo_bs)}: no alcanza para este aporte.</p>
+                      <p className="mt-2 text-sm text-red-600">El saldo del fondo (Bs {money(resumen.saldo_bs)}) es insuficiente para este aporte.</p>
                     )}
                   </div>
                 )}
@@ -1072,10 +1072,10 @@ export default function FondoPage() {
                         Abonar el reintegro al préstamo {prestamoReintegro.numero_prestamo} de {prestamoReintegro.tipo}
                       </span>
                       <span className="block text-sky-800">
-                        Debe hoy ${money(prestamoReintegro.deuda_usd)}
-                        {resumen && ` (Bs ${money(prestamoReintegro.deuda_usd * resumen.tasa)})`}. Lo que pone el fondo se
-                        abona al préstamo en vez de entregarse; si alcanza para saldarlo, el resto se le entrega y puede sacar
-                        otro. No pasa por caja.
+                        Saldo pendiente a la fecha: ${money(prestamoReintegro.deuda_usd)}
+                        {resumen && ` (Bs ${money(prestamoReintegro.deuda_usd * resumen.tasa)})`}. El aporte del fondo se
+                        abona al préstamo en lugar de entregarse al trabajador; si cubre el saldo, el excedente se le entrega y
+                        queda habilitado para solicitar un nuevo préstamo. Esta operación no pasa por caja.
                       </span>
                     </span>
                   </label>
@@ -1211,7 +1211,7 @@ export default function FondoPage() {
                 </p>
                 {t === 'egreso' && (
                   <p className="mb-2 text-xs text-neutral-500">
-                    De un gasto de Bs {money(1000)}: lo que entrega el fondo y lo que pone el trabajador. Cada aporte
+                    Ejemplo sobre un gasto de Bs {money(1000)}: monto que cubre el fondo y monto a cargo del trabajador. Cada aporte
                     guarda el porcentaje con el que se calculó; cambiarlo aquí no toca los aportes ya entregados.
                   </p>
                 )}
@@ -1227,7 +1227,7 @@ export default function FondoPage() {
                         {!c.activo && <span className="ml-2 text-xs">(inactivo)</span>}
                         {t === 'egreso' && (
                           <span className="block text-xs text-neutral-500">
-                            Fondo Bs {money(10 * pct)} · trabajador Bs {money(1000 - 10 * pct)}
+                            Fondo Bs {money(10 * pct)} · a cargo del trabajador Bs {money(1000 - 10 * pct)}
                           </span>
                         )}
                         {t === 'egreso' && dice !== null && Math.abs(dice - pct) > 0.001 && (
@@ -1315,11 +1315,11 @@ export default function FondoPage() {
                           className={`${control} w-28 py-1`}
                         />
                         <span>
-                          el fondo entrega{' '}
+                          el fondo cubre{' '}
                           <span className="font-semibold text-primary-700">
                             Bs {money(Math.round((numero(gastoEjemplo) || 0) * porcentajeEditado) / 100)}
                           </span>{' '}
-                          ({money(porcentajeEditado)} %) y el trabajador pone{' '}
+                          ({money(porcentajeEditado)} %) y el monto a cargo del trabajador es{' '}
                           <span className="font-semibold">
                             Bs {money((numero(gastoEjemplo) || 0) - Math.round((numero(gastoEjemplo) || 0) * porcentajeEditado) / 100)}
                           </span>

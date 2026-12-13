@@ -905,10 +905,10 @@ export default function PrestamosPage() {
                 <div className="rounded-xl border border-neutral-200 p-4 text-xs text-neutral-600">
                   <p className="font-semibold uppercase tracking-wide text-neutral-500">Sin inicial</p>
                   <p className="mt-1">
-                    El 100% (${money(simulacion.monto_usd)}) lo respalda el ahorro
-                    {simulacion.respaldo_divisas ? ' en divisas' : ' en bolívares'} del socio, que queda bloqueado mientras el
-                    préstamo esté vigente. Si no le alcanza, la diferencia la cubren los fiadores con su ahorro
-                    {simulacion.respaldo_divisas ? ' en divisas' : ' en bolívares'}, cada uno con el monto que decida.
+                    El 100 % (${money(simulacion.monto_usd)}) queda respaldado por el ahorro
+                    {simulacion.respaldo_divisas ? ' en divisas' : ' en bolívares'} del socio, que permanece bloqueado mientras el
+                    préstamo esté vigente. Si el ahorro no es suficiente, la diferencia la respaldan los fiadores con su ahorro
+                    {simulacion.respaldo_divisas ? ' en divisas' : ' en bolívares'}, cada uno por el monto que acuerde.
                   </p>
                 </div>
               )}
@@ -922,31 +922,31 @@ export default function PrestamosPage() {
                   {/* Dos formas de pagarla, y no da lo mismo (03/12) */}
                   <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-neutral-600">
                     <li>
-                      <span className="font-medium">Con su ahorro:</span> ese ahorro queda bloqueado y el crédito es por
-                      el monto completo.
+                      <span className="font-medium">Con ahorro:</span> el monto queda bloqueado en su cuenta de ahorro y el
+                      crédito se otorga por el monto total.
                     </li>
                     <li>
-                      <span className="font-medium">De su bolsillo:</span> se descuenta del préstamo y debe menos.
-                      Puede poner más que la inicial: el préstamo queda por lo que falte.
+                      <span className="font-medium">Con recursos propios:</span> se descuenta del monto del préstamo y reduce
+                      el saldo a financiar. Puede aportar más que la inicial; en ese caso el préstamo se otorga por la diferencia.
                     </li>
                   </ul>
                   <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
                     {/* Siempre en la moneda del préstamo, nunca mezclando (04/12) */}
                     <label className={labelClass}>
                       <span className="mb-1.5 block">
-                        Con su ahorro en {tipoElegido?.moneda === 'USD' ? 'divisas' : 'bolívares'} (USD)
+                        Con ahorro en {tipoElegido?.moneda === 'USD' ? 'divisas' : 'bolívares'} (USD)
                       </span>
                       <input type="number" min={0} step="0.01" value={inicialAhorro} onChange={(e) => setInicialAhorro(e.target.value)} className={controlClass} />
                     </label>
                     {tipoElegido?.moneda === 'USD' && (
                       <label className={labelClass}>
-                        <span className="mb-1.5 block">De su bolsillo en divisas (USD)</span>
+                        <span className="mb-1.5 block">Con recursos propios en divisas (USD)</span>
                         <input type="number" min={0} step="0.01" value={inicialEfectivo} onChange={(e) => setInicialEfectivo(e.target.value)} className={controlClass} />
                       </label>
                     )}
                     {tipoElegido?.moneda !== 'USD' && (
                       <label className={labelClass}>
-                        <span className="mb-1.5 block">De su bolsillo en bolivares (Bs)</span>
+                        <span className="mb-1.5 block">Con recursos propios en bolívares (Bs)</span>
                         <input type="number" min={0} step="0.01" value={inicialBs} onChange={(e) => setInicialBs(e.target.value)} className={controlClass} />
                       </label>
                     )}
@@ -956,8 +956,8 @@ export default function PrestamosPage() {
                       Crédito: <span className="font-semibold">${money(simulacion.saldo_deudor_usd)}</span> en{' '}
                       {simulacion.cuotas} cuotas de ${money(simulacion.cuota_capital_usd)}
                       {simulacion.saldo_deudor_usd >= simulacion.monto_usd - 0.009
-                        ? ' (el monto completo)'
-                        : ` (el monto menos $${money(simulacion.monto_usd - simulacion.saldo_deudor_usd)} de su bolsillo)`}
+                        ? ' (monto total)'
+                        : ` (monto total menos $${money(simulacion.monto_usd - simulacion.saldo_deudor_usd)} aportados con recursos propios)`}
                       .
                     </p>
                   )}
@@ -1057,7 +1057,7 @@ export default function PrestamosPage() {
                                   {enDivisas ? ' en divisas' : ' en bolívares'}
                                 </span>
                                 {parseFloat(f.monto) > (f.disponible_usd ?? 0) + 0.009 && (
-                                  <span className="ml-1 font-medium text-red-600">no le alcanza</span>
+                                  <span className="ml-1 font-medium text-red-600">saldo insuficiente</span>
                                 )}
                               </p>
                             )}
@@ -1322,13 +1322,13 @@ export default function PrestamosPage() {
                       )}
                       {!detalle.tipo_prestamo.sin_inicial && detalle.tipo_prestamo.moneda === 'USD' && (
                         <label className={labelClass}>
-                          <span className="mb-1.5 block">Inicial de su bolsillo en divisas (USD)</span>
+                          <span className="mb-1.5 block">Inicial con recursos propios en divisas (USD)</span>
                           <input type="number" min={0} step="0.01" value={aprobInicialEfectivo} onChange={(e) => setAprobInicialEfectivo(e.target.value)} className={controlClass} />
                         </label>
                       )}
                       {!detalle.tipo_prestamo.sin_inicial && detalle.tipo_prestamo.moneda !== 'USD' && (
                         <label className={labelClass}>
-                          <span className="mb-1.5 block">Inicial en bolivares (Bs)</span>
+                          <span className="mb-1.5 block">Inicial con recursos propios en bolívares (Bs)</span>
                           <input type="number" min={0} step="0.01" value={aprobInicialBs} onChange={(e) => setAprobInicialBs(e.target.value)} className={controlClass} />
                         </label>
                       )}

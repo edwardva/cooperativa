@@ -79,7 +79,7 @@ describe('tabla de préstamos', () => {
     // Con la inicial justa, las cuotas son las del monto pedido
     expect(condicionesDelMonto(150, { inicialEnEfectivoUsd: 30 }).cuotas).toBe(6);
     // Pagarlo todo no es un préstamo
-    expect(() => condicionesDelMonto(150, { inicialEnEfectivoUsd: 150 })).toThrow(/no hace falta préstamo/);
+    expect(() => condicionesDelMonto(150, { inicialEnEfectivoUsd: 150 })).toThrow(/no se requiere préstamo/);
   });
 
   it('las cuotas reparten el saldo que queda después de la inicial', () => {
