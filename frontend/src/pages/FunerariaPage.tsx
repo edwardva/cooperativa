@@ -41,7 +41,7 @@ import { Badge } from '../components/ui/Badge'
 import { CruzFallecido } from '../components/ui/CruzFallecido'
 import { Modal } from '../components/ui/Modal'
 import { SortableHeader } from '../components/ui/SortableHeader'
-import { PrintableListado } from '../components/print/PrintableListado'
+import { PrintableListado, seImprimePorPartes } from '../components/print/PrintableListado'
 import { PrintableFichaAcuerdo, type PrintableFichaAcuerdoProps } from '../components/print/PrintableFichaAcuerdo'
 import { EncabezadoImpresion, LOGO_COOPERATIVA, NOMBRE_COOPERATIVA } from '../components/print/EncabezadoImpresion'
 import { ModalRevertirConNuevoAcuerdo } from '../components/funeraria/ModalRevertirConNuevoAcuerdo'
@@ -1182,7 +1182,8 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   useEffect(() => {
     // Ya no imprime solo: se muestra la hoja y la persona decide (16/11).
     // Al terminar de imprimir se cierra la vista previa.
-    if (!listadoParaImprimir) return
+    // Por partes no se cierra: queda abierta en la parte siguiente
+    if (!listadoParaImprimir || seImprimePorPartes(listadoParaImprimir.filas.length)) return
     const limpiar = () => setListadoParaImprimir(null)
     window.addEventListener('afterprint', limpiar, { once: true })
     return () => window.removeEventListener('afterprint', limpiar)
