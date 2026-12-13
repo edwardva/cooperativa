@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import { nombreEnMayusculas } from '../../utils/formatters';
@@ -14,6 +14,17 @@ interface ResumenImpresion {
   label: string;
   value: string;
 }
+
+/**
+ * Filas por parte. Chrome no logra imprimir documentos de más de ~1.000 hojas
+ * (falla y sale la hoja en blanco): el listado completo de socios, 18.206
+ * filas, son ~1.250 hojas. 12.000 filas (820 hojas) todavía salen; con 5.000
+ * por parte cada una imprime en segundos y la vista previa abre rápido (12/12).
+ */
+export const FILAS_POR_PARTE = 5000;
+
+/** El listado se imprime por partes: la página no debe cerrar la vista previa al terminar de imprimir */
+export const seImprimePorPartes = (cantidadFilas: number) => cantidadFilas > FILAS_POR_PARTE;
 
 interface PrintableListadoProps {
   titulo: string;
@@ -51,6 +62,28 @@ export const PrintableListado = ({
   vistaPrevia = false,
   onCerrarVistaPrevia,
 }: PrintableListadoProps) => {
+  // Listados muy largos: se imprimen por partes (ver FILAS_POR_PARTE)
+  const partes = Math.max(1, Math.ceil(filas.length / FILAS_POR_PARTE));
+  const porParte = Math.ceil(filas.length / partes);
+  const [parte, setParte] = useState(0);
+  useEffect(() => {
+    setParte(0);
+  }, [filas.length, vistaPrevia]);
+  const parteActual = Math.min(parte, partes - 1);
+  // Al terminar de imprimir una parte se deja lista la siguiente
+  useEffect(() => {
+    if (!vistaPrevia || partes < 2) return;
+    const siguiente = () => setParte((p) => Math.min(p + 1, partes - 1));
+    window.addEventListener('afterprint', siguiente);
+    return () => window.removeEventListener('afterprint', siguiente);
+  }, [vistaPrevia, partes]);
+  const desde = parteActual * porParte;
+  const filasParte = partes > 1 ? filas.slice(desde, desde + porParte) : filas;
+  const numero = (n: number) => n.toLocaleString('es-VE');
+  const rangoParte = `Parte ${parteActual + 1} de ${partes}: registros ${numero(desde + 1)} a ${numero(
+    desde + filasParte.length
+  )} de ${numero(filas.length)}`;
+
   // Esc cierra la vista previa
   useEffect(() => {
     if (!vistaPrevia || !onCerrarVistaPrevia) return;
@@ -168,6 +201,24 @@ export const PrintableListado = ({
                   {titulo} · {filas.length} registro{filas.length === 1 ? '' : 's'}
                 </p>
               </div>
+              {partes > 1 && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+                  <span>Es muy largo para imprimirlo de una vez. Imprima cada parte (al terminar una, pasa sola a la siguiente):</span>
+                  <select
+                    value={parteActual}
+                    onChange={(e) => setParte(Number(e.target.value))}
+                    className="rounded-md border border-amber-300 bg-white px-2 py-1 text-xs text-neutral-900"
+                    aria-label="Parte a imprimir"
+                  >
+                    {Array.from({ length: partes }, (_, i) => (
+                      <option key={i} value={i}>
+                        Parte {i + 1} de {partes} ({numero(i * porParte + 1)} a{' '}
+                        {numero(Math.min((i + 1) * porParte, filas.length))})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="flex gap-2">
                 <button
                   onClick={onCerrarVistaPrevia}
@@ -240,6 +291,10 @@ export const PrintableListado = ({
           </div>
         )}
 
+        {partes > 1 && (
+          <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-neutral-600">{rangoParte}</div>
+        )}
+
         <div className="overflow-hidden rounded-2xl border border-neutral-200">
           <table className="cooperativa-print-table">
             <thead>
@@ -250,9 +305,9 @@ export const PrintableListado = ({
               </tr>
             </thead>
             <tbody>
-              {filas.length > 0 ? (
-                filas.map((fila, index) => (
-                  <tr key={`${index}-${fila.join('-')}`}>
+              {filasParte.length > 0 ? (
+                filasParte.map((fila, index) => (
+                  <tr key={`${desde + index}-${fila.join('-')}`}>
                     {fila.map((celda, celdaIndex) => (
                       <td key={`${index}-${celdaIndex}`}>
                         {columnasMayusculas.includes(columnas[celdaIndex] ?? '') ? nombreEnMayusculas(celda) : celda}

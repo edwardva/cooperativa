@@ -22,7 +22,7 @@ import {
 } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
-import { PrintableListado } from '../components/print/PrintableListado'
+import { PrintableListado, seImprimePorPartes } from '../components/print/PrintableListado'
 import { SortableHeader } from '../components/ui/SortableHeader'
 import * as sociosService from '../services/sociosService'
 import * as fondoService from '../services/fondoService'
@@ -468,7 +468,8 @@ export const SociosPage = () => {
   // Con los datos listos se muestra la vista previa (16/11: toda impresion
   // pasa por la hoja en pantalla); al terminar de imprimir se descarta
   useEffect(() => {
-    if (!impresion) return
+    // Por partes no se descarta: queda abierta en la parte siguiente
+    if (!impresion || seImprimePorPartes(impresion.socios.length)) return
     const limpiar = () => setImpresion(null)
     window.addEventListener('afterprint', limpiar)
     return () => window.removeEventListener('afterprint', limpiar)
