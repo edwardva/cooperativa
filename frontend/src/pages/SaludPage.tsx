@@ -73,6 +73,7 @@ import type { Socio } from '../services/sociosService'
 import { getErrorCode, getErrorDetalles, getErrorMessage, getErrorMessageDetallado } from '../services/api'
 import { formatearFecha, calcularEdad } from '../utils/formatters'
 import { valorEnMayusculas } from '../utils/mayusculas'
+import { motivoNoPuedeCrearAcuerdo } from '../utils/socioHabilitado'
 import { usePermissions } from '../store/authStore'
 import { DistintivoTrabajadorTriunfo } from '../components/socios/DistintivoTrabajadorTriunfo'
 
@@ -261,6 +262,8 @@ const handleSort = (field: string) => {
   const [wizardBuscando, setWizardBuscando] = useState(false)
   const [wizardError, setWizardError] = useState<string | null>(null)
   const [wizardSocio, setWizardSocio] = useState<Socio | null>(null)
+  // Solo cuando el socio no puede crear acuerdos (retirado o suspendido) se inhabilita Confirmar
+  const wizardNoPuedeCrear = wizardSocio ? motivoNoPuedeCrearAcuerdo(wizardSocio, 'salud') : null
   const [wizardNumeroAcuerdo, setWizardNumeroAcuerdo] = useState('')
   const [wizardFechaInicio, setWizardFechaInicio] = useState(hoyISO())
   const [wizardEnviando, setWizardEnviando] = useState(false)
@@ -2084,12 +2087,22 @@ const handleSort = (field: string) => {
             </div>
             <p className="text-xs text-neutral-500">Al confirmar se abrirá el detalle del acuerdo para agregar a los beneficiarios.</p>
 
+            {/* Retirado (o suspendido) no puede crear acuerdos: se avisa y no se deja confirmar */}
+            {wizardNoPuedeCrear && (
+              <Alert variant="error">{wizardNoPuedeCrear}</Alert>
+            )}
+
             <div className="flex gap-3">
               <Button variant="outline" onClick={() => setWizardPaso(2)} className="flex-1">
                 <ArrowLeft className="w-4 h-4" />
                 Atrás
               </Button>
-              <Button onClick={() => void confirmarNuevoAcuerdo()} isLoading={wizardEnviando} className="flex-1">
+              <Button
+                onClick={() => void confirmarNuevoAcuerdo()}
+                isLoading={wizardEnviando}
+                disabled={!!wizardNoPuedeCrear}
+                className="flex-1"
+              >
                 Guardar acuerdo
               </Button>
             </div>

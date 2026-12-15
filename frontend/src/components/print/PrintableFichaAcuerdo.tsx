@@ -19,6 +19,8 @@ export interface PrintableFichaAcuerdoProps {
   servicio: 'SALUD' | 'FUNERARIA';
   numero_acuerdo: string;
   numero_contrato?: string | null;
+  /** Código sociales del acuerdo (solo Funeraria): cada acuerdo tiene el suyo. */
+  codigo_social?: string | null;
   fecha_inicio: string | null;
   /** Estado del acuerdo (activo/suspendido/retirado): se resalta cuando no está activo. */
   estado?: string | null;
@@ -61,6 +63,7 @@ export const PrintableFichaAcuerdo = ({
   servicio,
   numero_acuerdo,
   numero_contrato,
+  codigo_social,
   fecha_inicio,
   estado,
   socio,
@@ -167,6 +170,12 @@ export const PrintableFichaAcuerdo = ({
               <span className="font-semibold">Fecha Ingreso: </span>
               {formatearFecha(fecha_inicio)}
             </div>
+            {codigo_social !== undefined && (
+              <div>
+                <span className="font-semibold">Cód. Sociales: </span>
+                {codigo_social || 'Sin código'}
+              </div>
+            )}
             {estadoNormalizado !== 'activo' && (
               <div>
                 <span className="font-semibold">Estado del Acuerdo: </span>
