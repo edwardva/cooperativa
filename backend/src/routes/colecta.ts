@@ -5,6 +5,9 @@
 
 import { Router } from 'express';
 import {
+  previoPagoMasivoFeria,
+  listarPagosMasivosFeria,
+  registrarPagoMasivoFeria,
   buscarSocioParaColecta,
   calcularPaquete,
   registrarColecta,
@@ -13,6 +16,10 @@ import {
   previoCierreCaja,
   cerrarCaja,
   listarCierresCaja,
+  obtenerConciliacion,
+  crearIngresoConciliacion,
+  actualizarIngresoConciliacion,
+  eliminarIngresoConciliacion,
   reversarColecta,
   reportePorServicio,
   reporteCaja,
@@ -54,8 +61,21 @@ router.get('/cierre/previo', authorize('colecta', 'read'), previoCierreCaja);
 router.post('/cierre', authorize('colecta', 'create'), cerrarCaja);
 
 /**
+ * Conciliación de caja (15/12): lo cobrado por tipo contra lo contado en físico
+ */
+router.get('/conciliacion', authorize('colecta', 'read'), obtenerConciliacion);
+router.post('/conciliacion/ingresos', authorize('colecta', 'create'), crearIngresoConciliacion);
+router.put('/conciliacion/ingresos/:id', authorize('colecta', 'create'), actualizarIngresoConciliacion);
+router.delete('/conciliacion/ingresos/:id', authorize('colecta', 'create'), eliminarIngresoConciliacion);
+
+/**
  * GET /api/colecta/cierres
  */
+/** Pago masivo de salud de una feria (Gen. Pago Ferias del sistema viejo) */
+router.get('/masivo-feria/previo', authorize('colecta', 'read'), previoPagoMasivoFeria);
+router.get('/masivo-feria', authorize('colecta', 'read'), listarPagosMasivosFeria);
+router.post('/masivo-feria', authorize('colecta', 'create'), registrarPagoMasivoFeria);
+
 router.get('/cierres', authorize('colecta', 'read'), listarCierresCaja);
 
 /**

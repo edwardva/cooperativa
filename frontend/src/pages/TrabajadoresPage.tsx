@@ -43,6 +43,7 @@ import { TIPOS_IDENTIFICACION } from '../services/personasService'
 import type { EstadoTrabajador, Trabajador, TrabajadorDetalle } from '../services/trabajadoresService'
 import type { ResultadoIdentificacion, TipoIdentificacion } from '../services/personasService'
 import type { Ubicacion } from '../services/feriasService'
+import { useNombresCne, claseAvisoCne } from '../hooks/useNombresCne'
 
 const controlClass =
   'w-full rounded-lg border border-neutral-200 bg-white px-3 py-2.5 text-sm text-neutral-900 outline-none transition-all focus:border-primary-500 focus:ring-2 focus:ring-primary-100 read-only:bg-neutral-50 read-only:text-neutral-600 disabled:bg-neutral-50'
@@ -147,6 +148,18 @@ export default function TrabajadoresPage() {
   const [buscandoId, setBuscandoId] = useState(false)
   const [errorAlta, setErrorAlta] = useState('')
   const [guardando, setGuardando] = useState(false)
+
+  // Persona nueva (no está registrada ni como socio): nombres del CNE (15/12)
+  const cneAlta = useNombresCne(form.numero_identificacion, {
+    activo:
+      altaAbierta &&
+      (form.tipo_identificacion === 'V' || form.tipo_identificacion === 'E') &&
+      identificacion !== null &&
+      !identificacion.persona &&
+      identificacion.socios_sin_persona.length === 0,
+    alEncontrar: (datos) =>
+      setForm((f) => ({ ...f, nombres: datos.nombres.toUpperCase(), apellidos: datos.apellidos.toUpperCase() })),
+  })
 
   // --- Traslado y retiro ---
   const [traslado, setTraslado] = useState<{ feria_id: string; fecha: string; motivo: string } | null>(null)
@@ -786,8 +799,9 @@ export default function TrabajadoresPage() {
                       autoFocus
                       className={controlClass}
                     />
-                    {buscandoId && <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-neutral-400" />}
+                    {(buscandoId || cneAlta.consultando) && <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-neutral-400" />}
                   </div>
+                  {cneAlta.aviso && <p className={`mt-2 ${claseAvisoCne(cneAlta.aviso)}`}>{cneAlta.aviso.texto}</p>}
                 </label>
               </div>
 

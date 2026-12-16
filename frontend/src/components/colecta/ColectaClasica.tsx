@@ -593,6 +593,18 @@ export const ColectaClasica = ({
           <input readOnly value={socio?.suspendido ?? 0} className={`${soloLectura} w-16`} />
         </Campo>
       </div>
+      {socio?.socio_nuevo && (socio.semanas_minimas ?? 0) > 0 && (
+        <p
+          className={`rounded-lg border px-3 py-2 text-xs ${
+            semanas > 0 && semanas < (socio.semanas_minimas ?? 0)
+              ? 'border-rose-200 bg-rose-50 text-rose-800'
+              : 'border-sky-200 bg-sky-50 text-sky-900'
+          }`}
+        >
+          Socio nuevo: se cobra la semana en curso y al menos una semana más (mínimo{' '}
+          {socio.semanas_minimas} semanas).
+        </p>
+      )}
 
       {/* ---- Totales por concepto ---- */}
       <div className="overflow-x-auto rounded-lg border border-neutral-200 bg-white p-3">

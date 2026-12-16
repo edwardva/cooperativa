@@ -62,6 +62,7 @@ import { valorEnMayusculas } from '../utils/mayusculas'
 import { motivoNoPuedeCrearAcuerdo } from '../utils/socioHabilitado'
 import { usePermissions } from '../store/authStore'
 import { DistintivoTrabajadorTriunfo } from '../components/socios/DistintivoTrabajadorTriunfo'
+import { useNombresCne, claseAvisoCne } from '../hooks/useNombresCne'
 
 type Tab = 'activo' | 'suspendido' | 'retirado' | 'todos'
 
@@ -414,6 +415,13 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   const [beneficiarioForm, setBeneficiarioForm] = useState<BeneficiarioFormData>(emptyBeneficiarioForm())
   const [beneficiarioEnviando, setBeneficiarioEnviando] = useState(false)
   const [beneficiarioError, setBeneficiarioError] = useState<string | null>(null)
+
+  // Nombres del CNE al escribir la cédula de un beneficiario nuevo (15/12)
+  const cneBeneficiario = useNombresCne(beneficiarioForm.cedula, {
+    activo: beneficiarioModalAbierto && beneficiarioForm.cedula !== (beneficiarioEditando?.cedula ?? ''),
+    alEncontrar: (datos) =>
+      setBeneficiarioForm((f) => ({ ...f, nombre: datos.nombres.toUpperCase(), apellido: datos.apellidos.toUpperCase() })),
+  })
 
   const abrirNuevoBeneficiario = () => {
     setBeneficiarioEditando(null)
@@ -2831,6 +2839,8 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
             placeholder="Ej: 12345678 o 12345678-1"
             helperText="Números, letras y guión (-). Menor sin cédula: escribe MENOR y se le asigna MENOR-1, MENOR-2…"
           />
+          {cneBeneficiario.consultando && <p className="text-xs text-neutral-500">Consultando el CNE…</p>}
+          {cneBeneficiario.aviso && <p className={claseAvisoCne(cneBeneficiario.aviso)}>{cneBeneficiario.aviso.texto}</p>}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Input
               label="Nombre *"

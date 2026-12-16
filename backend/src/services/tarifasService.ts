@@ -99,6 +99,13 @@ export const PARAMETROS_COLECTA = {
     porDefecto: 0,
     descripcion: 'Salud por trabajador y semana que paga la feria, en USD (0 = sin configurar)',
   },
+  // Gastos médicos a un socio que no es trabajador (15/12): qué parte del
+  // préstamo debe quedar respaldada. Sólo el admin edita Parámetros.
+  PORCENTAJE_FIANZA_GASTOS_MEDICOS_SOCIO: {
+    porDefecto: 50,
+    descripcion:
+      'Porcentaje del préstamo de gastos médicos a un socio no trabajador que debe quedar respaldado (ahorro propio + fiadores)',
+  },
 } as const;
 
 /**
@@ -311,4 +318,21 @@ export async function sembrarParametrosColecta(): Promise<void> {
   });
 
   logger.info('Parámetros de colecta verificados');
+}
+
+/**
+ * Porcentaje de respaldo del préstamo de gastos médicos a un socio que no es
+ * trabajador (15/12). Entre 0 y 100: fuera de eso se usa el valor por defecto.
+ */
+export async function obtenerPorcentajeFianzaGastosMedicos(): Promise<number> {
+  const clave = 'PORCENTAJE_FIANZA_GASTOS_MEDICOS_SOCIO';
+  const { porDefecto } = PARAMETROS_COLECTA[clave];
+  const parametro = await prisma.parametroSistema.findUnique({ where: { clave } });
+  if (!parametro) return porDefecto;
+  const valor = Number(parametro.valor);
+  if (!isFinite(valor) || valor < 0 || valor > 100) {
+    logger.warn(`Parámetro ${clave} fuera de rango ("${parametro.valor}"); se usa ${porDefecto}`);
+    return porDefecto;
+  }
+  return valor;
 }

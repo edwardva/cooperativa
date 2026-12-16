@@ -25,6 +25,7 @@ import { esReversableHoy } from '../utils/reversoDelDia'
 import { Badge } from '../components/ui/Badge'
 import { Drawer } from '../components/ui/Drawer'
 import { PrintableListado } from '../components/print/PrintableListado'
+import { PagoMasivoSalud } from '../components/salud/PagoMasivoSalud'
 import { getErrorMessage } from '../services/api'
 import { usePermissions } from '../store/authStore'
 import { useEnterNavigation } from '../hooks/useEnterNavigation'
@@ -40,7 +41,7 @@ import type {
 } from '../services/saludFeriaService'
 import type { Ubicacion } from '../services/feriasService'
 
-type Pestana = 'registrar' | 'pendientes' | 'historial'
+type Pestana = 'masivo' | 'registrar' | 'pendientes' | 'historial'
 
 const controlClass =
   'w-full rounded-lg border border-neutral-200 bg-white px-3 py-2.5 text-sm text-neutral-900 outline-none transition-all focus:border-primary-500 focus:ring-2 focus:ring-primary-100'
@@ -89,7 +90,7 @@ export default function SaludFeriaPage() {
   const [exportando, setExportando] = useState<'excel' | 'pdf' | null>(null)
   const alEnter = useEnterNavigation()
 
-  const [pestana, setPestana] = useState<Pestana>('registrar')
+  const [pestana, setPestana] = useState<Pestana>('masivo')
   const [config, setConfig] = useState<Configuracion | null>(null)
   const [ferias, setFerias] = useState<Ubicacion[]>([])
   const [error, setError] = useState('')
@@ -401,7 +402,7 @@ export default function SaludFeriaPage() {
       )}
 
       <div className="flex gap-1 border-b border-neutral-200" role="tablist">
-        {([['registrar', 'Registrar pago'], ['pendientes', 'Ferias pendientes'], ['historial', 'Historial de pagos']] as const).map(([id, texto]) => (
+        {([['masivo', 'Pago masivo por ubicación'], ['registrar', 'Pago por trabajadores'], ['pendientes', 'Ferias pendientes'], ['historial', 'Historial de pagos']] as const).map(([id, texto]) => (
           <button
             key={id}
             role="tab"
@@ -413,6 +414,9 @@ export default function SaludFeriaPage() {
           </button>
         ))}
       </div>
+
+      {/* ============ PAGO MASIVO POR UBICACIÓN (15/12) ============ */}
+      {pestana === 'masivo' && <PagoMasivoSalud puedeRegistrar={hasPermission('colecta', 'create')} />}
 
       {/* ================= REGISTRAR ================= */}
       {pestana === 'registrar' && (

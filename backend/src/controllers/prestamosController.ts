@@ -33,6 +33,7 @@ import { carteraPrestamos } from '../services/carteraService';
 import { registrarAuditoria } from '../services/auditoriaService';
 import { nombreEnMayusculas } from '../utils/reportes';
 import { etiquetaFeria } from '../services/trabajadoresService';
+import { obtenerPorcentajeFianzaGastosMedicos } from '../services/tarifasService';
 import { bloquearSocio, bloquearSocios } from '../utils/bloqueos';
 import {
   actualizarMoraYCuotas,
@@ -401,8 +402,11 @@ async function entregarPrestamo(
   if (ahorroAplicado > libre + 0.009) {
     throw new BadRequestError(`El socio tiene $${libre} de ahorro libre y no alcanza para $${ahorroAplicado} de inicial`);
   }
+  // Lo que debe quedar respaldado: todo lo que debe, salvo gastos médicos del
+  // socio no trabajador, que pide sólo el porcentaje guardado al otorgarlo (15/12)
+  const exigido = redondear((financiado * Number(prestamo.porcentaje_respaldo)) / 100);
   const garantiaPropia = prestamo.tipo_prestamo.permite_fiadores
-    ? redondear(Math.max(0, Math.min(libre - ahorroAplicado, financiado - ahorroAplicado - aval)))
+    ? redondear(Math.max(0, Math.min(libre - ahorroAplicado, exigido - ahorroAplicado - aval)))
     : 0;
   await bloquearAhorro(tx, prestamo.socio_id, redondear(ahorroAplicado + garantiaPropia), tasaCambio, 'socio', divisas);
 
@@ -488,6 +492,7 @@ export const simularPrestamo = async (req: Request, res: Response): Promise<void
     const tipo = await prisma.tipoPrestamo.findUnique({ where: { id: tipo_prestamo_id } });
     if (!tipo) throw new NotFoundError('Tipo de préstamo no encontrado');
     if (!tipo.estado) throw new BadRequestError('El tipo de préstamo está inactivo');
+    const porcentajeRespaldo = tipo.respaldo_parcial ? await obtenerPorcentajeFianzaGastosMedicos() : 100;
 
     const tasaSimulacion = await obtenerTasaActual();
     const { inicial_ahorro_usd, inicial_efectivo_usd, inicial_efectivo_bs } = validacion.data;
@@ -536,6 +541,10 @@ export const simularPrestamo = async (req: Request, res: Response): Promise<void
         sin_inicial: tipo.sin_inicial,
         respaldo_divisas: tipo.respaldo_divisas,
         permite_fiadores: tipo.permite_fiadores,
+        // Qué parte de lo que debe tiene que quedar respaldada: 100 salvo
+        // gastos médicos del socio no trabajador, que sale del parámetro (15/12)
+        porcentaje_respaldo: porcentajeRespaldo,
+        respaldo_exigido_usd: redondear((condiciones.financiado_usd * porcentajeRespaldo) / 100),
         // Interés del primer mes sobre el saldo deudor y lo que corre por día:
         // el del mes entre 30 (03/12)
         interes_mensual_usd: interesMensualYDiario(condiciones.financiado_usd, tasaMensual).mensual_usd,
@@ -611,6 +620,27 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
     // sin fianza ni reunión (04/12)
     const directoTrabajador = tipo.trabajador_sin_fianza && socio.es_trabajador_triunfo;
 
+    // 15/12: gastos médicos a un socio que no es trabajador va por su propio
+    // tipo, con interés y respaldo parcial. Cada uno es para quien es.
+    if (tipo.trabajador_sin_fianza && !socio.es_trabajador_triunfo) {
+      const paraSocios = await prisma.tipoPrestamo.findFirst({
+        where: { respaldo_parcial: true, estado: true },
+        select: { nombre: true },
+      });
+      if (paraSocios) {
+        throw new BadRequestError(
+          `${tipo.nombre} es para los trabajadores del Triunfo. Para este socio use "${paraSocios.nombre}".`
+        );
+      }
+    }
+    if (tipo.respaldo_parcial && socio.es_trabajador_triunfo) {
+      throw new BadRequestError(
+        `${tipo.nombre} es para socios que no son trabajadores. Al trabajador se le da gastos médicos directo, sin fianza.`
+      );
+    }
+    // Qué parte de lo que va a deber debe quedar respaldada
+    const porcentajeRespaldo = tipo.respaldo_parcial ? await obtenerPorcentajeFianzaGastosMedicos() : 100;
+
     // Aval de retiro (04/12): sólo trabajadores, en los tipos que lo admiten, y
     // hasta lo que tenga disponible
     const aval = redondear(datos.aval_retiro_usd);
@@ -667,16 +697,19 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
     const ahorroDisponible = redondear(Math.max(0, ahorroPropio));
     // El aval de retiro respalda como el ahorro; al trabajador en gastos
     // médicos no se le pide fianza
+    const respaldoExigido = redondear((condiciones.financiado_usd * porcentajeRespaldo) / 100);
     const faltante =
       tipo.permite_fiadores && !directoTrabajador
-        ? redondear(Math.max(0, condiciones.financiado_usd - ahorroDisponible - aval))
+        ? redondear(Math.max(0, respaldoExigido - ahorroDisponible - aval))
         : 0;
     const requiereAprobacion = faltante > 0;
     const garantizado = redondear(datos.fiadores.reduce((a, f) => a + f.monto_garantizado_usd, 0));
 
     if (requiereAprobacion && garantizado + 0.009 < faltante) {
       throw new BadRequestError(
-        `El socio va a deber $${condiciones.financiado_usd} y le quedan $${ahorroDisponible} de ahorro` +
+        `El socio va a deber $${condiciones.financiado_usd}` +
+          (porcentajeRespaldo < 100 ? ` (respaldo exigido: ${porcentajeRespaldo}% = $${respaldoExigido})` : '') +
+          ` y le quedan $${ahorroDisponible} de ahorro` +
           `${divisas ? ' en divisas' : ''}: ` +
           `los fiadores deben cubrir los $${faltante} que faltan y suman $${garantizado}`
       );
@@ -733,6 +766,7 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
           saldo_interes_bs: 0,
           inicial_usd: condiciones.inicial_usd,
           aval_retiro_usd: aval,
+          porcentaje_respaldo: porcentajeRespaldo,
           estado: requiereAprobacion ? 'solicitado' : 'activo',
           fecha_solicitud: hoyDia(),
           fecha_desembolso: fechaEntrega,
@@ -767,7 +801,7 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
       if (requiereAprobacion) {
         const inicialAhorro = tipo.sin_inicial ? 0 : redondear(inicialConAhorro);
         const garantia = redondear(
-          Math.max(0, Math.min(ahorroDisponible - inicialAhorro, condiciones.financiado_usd - inicialAhorro - aval))
+          Math.max(0, Math.min(ahorroDisponible - inicialAhorro, respaldoExigido - inicialAhorro - aval))
         );
         await bloquearAhorro(tx, datos.socio_id, redondear(inicialAhorro + garantia), tasaCambio, 'socio', divisas);
         await tx.prestamo.update({

@@ -20,6 +20,7 @@ import { bloquearSocio } from '../utils/bloqueos';
 import { normalizarCedula } from '../utils/cedula';
 import { idsSociosPorTexto } from '../services/busquedaSociosService';
 import { etiquetaFeria } from '../services/trabajadoresService';
+import { resolverTasa } from '../services/tasaCambioService';
 
 // ============================================
 // SCHEMAS DE VALIDACIÓN
@@ -100,7 +101,12 @@ const consultaMovimientosSchema = z.object({
  * error de configuración de la semana y debe verse, no absorberse.
  */
 async function obtenerTasaActual(): Promise<number> {
-  // Buscar la semana de colecta activa actual
+  // La tasa del día de Parámetros, la misma que usa Colecta (15/12): la de la
+  // semana de colecta se heredaba de la semana anterior y quedaba vieja.
+  const resuelta = await resolverTasa();
+  if (resuelta.origen === 'parametro' && resuelta.tasa > 0) return resuelta.tasa;
+
+  // Sin parámetro: la de la semana activa, como antes
   const semanaActual = await prisma.semanaColecta.findFirst({
     where: {
       estado: true,

@@ -497,6 +497,16 @@ export default function PrestamosPage() {
   const directoTrabajador = !!tipoElegido?.trabajador_sin_fianza && !!socioElegido?.es_trabajador_triunfo
   // Aval de retiro (04/12): trabajador, en divisas, efectivo y línea blanca
   const usaAval = !!tipoElegido?.admite_aval_retiro && !!socioElegido?.es_trabajador_triunfo
+  // Gastos médicos (15/12): el directo es para el trabajador; al socio que no lo
+  // es le corresponde el tipo con interés y respaldo parcial
+  const tipoParaSocios = tipos.find((t) => t.respaldo_parcial && t.estado)
+  const avisoTipoGastosMedicos = !socioElegido
+    ? null
+    : tipoElegido?.trabajador_sin_fianza && !socioElegido.es_trabajador_triunfo && tipoParaSocios
+      ? `${tipoElegido.nombre} es para los trabajadores del Triunfo. Para este socio use "${tipoParaSocios.nombre}".`
+      : tipoElegido?.respaldo_parcial && socioElegido.es_trabajador_triunfo
+        ? `${tipoElegido.nombre} es para socios que no son trabajadores. Al trabajador se le da gastos médicos directo, sin fianza.`
+        : null
   useEffect(() => {
     if (tipoElegido?.permite_fiadores === false || directoTrabajador) setFiadores([])
   }, [tipoElegido?.permite_fiadores, directoTrabajador])
@@ -824,6 +834,11 @@ export default function PrestamosPage() {
                   sobre el saldo, cobrado por dia. Sin recargo por atraso: aviso a los 21 dias y moroso a los 30.
                 </p>
               )}
+              {avisoTipoGastosMedicos && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  {avisoTipoGastosMedicos}
+                </p>
+              )}
 
               {/* Simulacion */}
               {simulacion && (
@@ -848,8 +863,10 @@ export default function PrestamosPage() {
                         <p className="text-xs text-neutral-600">
                           {simulacion.respaldo_divisas ? 'Respaldo en divisas' : 'Respaldo en bolívares'}
                         </p>
-                        <p className="text-xl font-bold text-neutral-900">${money(simulacion.monto_usd)}</p>
-                        <p className="text-xs text-neutral-500">el 100% del monto</p>
+                        <p className="text-xl font-bold text-neutral-900">
+                          ${money(simulacion.respaldo_exigido_usd ?? simulacion.monto_usd)}
+                        </p>
+                        <p className="text-xs text-neutral-500">el {simulacion.porcentaje_respaldo ?? 100}% del monto</p>
                       </div>
                     ) : (
                       <div>
@@ -905,7 +922,10 @@ export default function PrestamosPage() {
                 <div className="rounded-xl border border-neutral-200 p-4 text-xs text-neutral-600">
                   <p className="font-semibold uppercase tracking-wide text-neutral-500">Sin inicial</p>
                   <p className="mt-1">
-                    El 100 % (${money(simulacion.monto_usd)}) queda respaldado por el ahorro
+                    {(simulacion.porcentaje_respaldo ?? 100) < 100
+                      ? `Por ser gastos médicos a un socio que no es trabajador, se respalda el ${simulacion.porcentaje_respaldo} % del préstamo (porcentaje de Parámetros). `
+                      : ''}
+                    El {simulacion.porcentaje_respaldo ?? 100} % (${money(simulacion.respaldo_exigido_usd ?? simulacion.monto_usd)}) queda respaldado por el ahorro
                     {simulacion.respaldo_divisas ? ' en divisas' : ' en bolívares'} del socio, que permanece bloqueado mientras el
                     préstamo esté vigente. Si el ahorro no es suficiente, la diferencia la respaldan los fiadores con su ahorro
                     {simulacion.respaldo_divisas ? ' en divisas' : ' en bolívares'}, cada uno por el monto que acuerde.
@@ -951,6 +971,14 @@ export default function PrestamosPage() {
                       </label>
                     )}
                   </div>
+                  {/* Con ahorro sólo se bloquea hasta la inicial: lo de más hay que
+                      ponerlo con recursos propios, que sí baja el préstamo (15/12) */}
+                  {(parseFloat(inicialAhorro) || 0) > simulacion.inicial_usd + 0.009 && (
+                    <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      Con ahorro se aplica hasta la inicial (${money(simulacion.inicial_usd)}). Para abonar más, use recursos
+                      propios: se descuenta del préstamo.
+                    </p>
+                  )}
                   {simulacion.saldo_deudor_usd != null && (
                     <p className="mt-3 rounded-lg bg-neutral-50 px-3 py-2 text-sm text-neutral-800">
                       Crédito: <span className="font-semibold">${money(simulacion.saldo_deudor_usd)}</span> en{' '}

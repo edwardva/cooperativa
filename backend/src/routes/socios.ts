@@ -55,15 +55,19 @@ router.get(
 /**
  * GET /api/socios/cne/:cedula
  * Nombres y apellidos del CNE para la inscripción (vía cedula.com.ve)
- * Permisos: socios:create
+ * Permisos: crear o editar socios, funeraria, salud, fondo, trabajadores o personas
  */
-// También al editar: con otra cédula se traen sus nombres (04/12)
+// También al editar: con otra cédula se traen sus nombres (04/12). Y donde se
+// agregue una persona nueva (15/12): beneficiarios de funeraria y salud,
+// familiares del fondo y trabajadores, que tienen sus propios permisos.
 router.get(
   '/cne/:cedula',
-  authorizeAny([
-    { module: 'socios', action: 'create' },
-    { module: 'socios', action: 'update' },
-  ]),
+  authorizeAny(
+    ['socios', 'funeraria', 'salud', 'fondo', 'trabajadores', 'personas'].flatMap((module) => [
+      { module, action: 'create' },
+      { module, action: 'update' },
+    ])
+  ),
   consultarCedulaCne
 );
 

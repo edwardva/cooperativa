@@ -8,6 +8,7 @@ import {
   armarPaquete,
   resumirServicio,
   semanasParaPonerseAlDia,
+  semanasMinimasSocioNuevo,
   tarifaDeAcuerdo,
   validarIntegridadDelPaquete,
   type AcuerdoCobrable,
@@ -380,5 +381,33 @@ describe('armarPaquete — varios contratos', () => {
     const dosSemanas = armarPaquete({ semanas: 2, acuerdos, tarifas: TARIFAS, tasa: TASA, cuentaAhorroId: null });
     expect(dosSemanas.totales.salud_usd).toBe(3.84);
     expect(dosSemanas.totales.funeraria_usd).toBe(3);
+  });
+});
+
+describe('semanasMinimasSocioNuevo (regla del 15/12)', () => {
+  const actual = { ano: 2026, semana: 51 };
+  // Viernes de la semana 51 (lunes 14/12 a domingo 20/12)
+  const viernes = new Date('2026-12-18T00:00:00Z');
+
+  it('socio inscrito esta semana: la semana en curso más una', () => {
+    expect(semanasMinimasSocioNuevo({ fechaInscripcion: viernes, tieneCobros: false, pendientes: 1, actual })).toBe(2);
+  });
+
+  it('sin servicios (pendientes 0) igual son dos semanas', () => {
+    expect(semanasMinimasSocioNuevo({ fechaInscripcion: viernes, tieneCobros: false, pendientes: 0, actual })).toBe(2);
+  });
+
+  it('si ya debe más semanas, una más sobre lo que debe', () => {
+    expect(semanasMinimasSocioNuevo({ fechaInscripcion: viernes, tieneCobros: false, pendientes: 3, actual })).toBe(4);
+  });
+
+  it('con algún cobro ya registrado no aplica', () => {
+    expect(semanasMinimasSocioNuevo({ fechaInscripcion: viernes, tieneCobros: true, pendientes: 1, actual })).toBe(0);
+  });
+
+  it('un socio inscrito hace mucho (migrado) no es nuevo', () => {
+    expect(
+      semanasMinimasSocioNuevo({ fechaInscripcion: new Date('2015-03-02T00:00:00Z'), tieneCobros: false, pendientes: 1, actual })
+    ).toBe(0);
   });
 });
