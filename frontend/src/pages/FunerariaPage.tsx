@@ -33,7 +33,11 @@ import {
   Contact,
   Download,
   Upload,
+  FileSearch,
+  MoreHorizontal,
+  UserMinus,
 } from 'lucide-react'
+import { ActionMenu } from '../components/ui/ActionMenu'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
@@ -55,8 +59,10 @@ import type { Socio, Beneficiario, BeneficiarioEnAcuerdo, BeneficiarioFormData }
 import { getErrorCode, getErrorDetalles, getErrorMessage, getErrorMessageDetallado } from '../services/api'
 import { formatearFecha, calcularEdad, nombreEnMayusculas } from '../utils/formatters'
 import { valorEnMayusculas } from '../utils/mayusculas'
+import { motivoNoPuedeCrearAcuerdo } from '../utils/socioHabilitado'
 import { usePermissions } from '../store/authStore'
 import { DistintivoTrabajadorTriunfo } from '../components/socios/DistintivoTrabajadorTriunfo'
+import { useNombresCne, claseAvisoCne } from '../hooks/useNombresCne'
 
 type Tab = 'activo' | 'suspendido' | 'retirado' | 'todos'
 
@@ -76,6 +82,8 @@ const emptyBeneficiarioForm = (): BeneficiarioFormData => ({
 export default function FunerariaPage() {
   const { hasPermission } = usePermissions()
   const puedeEscribir = hasPermission('funeraria', 'create') || hasPermission('funeraria', 'update')
+  // El servidor pide este permiso para borrar un acuerdo
+  const puedeEliminar = hasPermission('funeraria', 'delete')
 
   // Datos
   const [acuerdos, setAcuerdos] = useState<AcuerdoFuneraria[]>([])
@@ -185,6 +193,8 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   const [wizardBuscando, setWizardBuscando] = useState(false)
   const [wizardError, setWizardError] = useState<string | null>(null)
   const [wizardSocio, setWizardSocio] = useState<Socio | null>(null)
+  // Solo cuando el socio no puede crear acuerdos (retirado o suspendido) se inhabilita Confirmar
+  const wizardNoPuedeCrear = wizardSocio ? motivoNoPuedeCrearAcuerdo(wizardSocio, 'funeraria') : null
   const [wizardNumeroAcuerdo, setWizardNumeroAcuerdo] = useState('')
   // Un socio puede tener varios acuerdos activos, cada uno con hasta 8 beneficiarios
   const [wizardAcuerdosSocio, setWizardAcuerdosSocio] = useState<funerariaService.AcuerdoFunerariaPorSocio[]>([])
@@ -294,10 +304,13 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   // esquema que Salud): basta con estos datos del acuerdo y su titular
   type AcuerdoAEditar = Pick<AcuerdoFuneraria, 'id' | 'numero_acuerdo' | 'fecha_inicio'> & {
     socio?: { nombre_completo: string; codigo_socio: string; cedula: string } | null
+    // El código sociales es de ESTE acuerdo (15/12): se modifica junto con él
+    codigo_social?: string | null
   }
   const [acuerdoEditando, setAcuerdoEditando] = useState<AcuerdoAEditar | null>(null)
   const [editNumeroAcuerdo, setEditNumeroAcuerdo] = useState('')
   const [editFechaInicio, setEditFechaInicio] = useState(hoyISO())
+  const [editCodigoSocial, setEditCodigoSocial] = useState('')
   const [editEnviando, setEditEnviando] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
 
@@ -306,6 +319,7 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
     setAcuerdoEditando(acuerdo)
     setEditNumeroAcuerdo(acuerdo.numero_acuerdo || '')
     setEditFechaInicio(acuerdo.fecha_inicio.split('T')[0] || hoyISO())
+    setEditCodigoSocial(acuerdo.codigo_social || '')
     setEditError(null)
     setEditModalAbierto(true)
   }
@@ -329,6 +343,13 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
       })
 
       if (!respuesta.success) throw new Error('No fue posible actualizar el acuerdo')
+
+      // Solo se toca si cambió: se guarda en este acuerdo y no en otro del titular
+      const codigoSocial = editCodigoSocial.trim()
+      if (codigoSocial !== (acuerdoEditando.codigo_social || '')) {
+        const respuestaSocial = await funerariaService.actualizarCodigoSocialAcuerdo(acuerdoEditando.id, codigoSocial)
+        if (!respuestaSocial.success) throw new Error('No fue posible guardar el código sociales')
+      }
 
       setEditModalAbierto(false)
       await Promise.all([cargarAcuerdos(), cargarEstadisticas()])
@@ -394,6 +415,13 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   const [beneficiarioForm, setBeneficiarioForm] = useState<BeneficiarioFormData>(emptyBeneficiarioForm())
   const [beneficiarioEnviando, setBeneficiarioEnviando] = useState(false)
   const [beneficiarioError, setBeneficiarioError] = useState<string | null>(null)
+
+  // Nombres del CNE al escribir la cédula de un beneficiario nuevo (15/12)
+  const cneBeneficiario = useNombresCne(beneficiarioForm.cedula, {
+    activo: beneficiarioModalAbierto && beneficiarioForm.cedula !== (beneficiarioEditando?.cedula ?? ''),
+    alEncontrar: (datos) =>
+      setBeneficiarioForm((f) => ({ ...f, nombre: datos.nombres.toUpperCase(), apellido: datos.apellidos.toUpperCase() })),
+  })
 
   const abrirNuevoBeneficiario = () => {
     setBeneficiarioEditando(null)
@@ -584,14 +612,18 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   // MODAL: CAMBIAR ESTADO
   // ============================================
   const [estadoModalAbierto, setEstadoModalAbierto] = useState(false)
-  const [estadoAcuerdo, setEstadoAcuerdo] = useState<AcuerdoFuneraria | null>(null)
+  // Basta con esto: se abre desde la fila o desde "Retirar acuerdo" del menú Más
+  type AcuerdoParaEstado = Pick<AcuerdoFuneraria, 'id' | 'numero_acuerdo'> & {
+    socio?: { nombre_completo: string } | null
+  }
+  const [estadoAcuerdo, setEstadoAcuerdo] = useState<AcuerdoParaEstado | null>(null)
   const [estadoAccion, setEstadoAccion] = useState<'activo' | 'suspendido' | 'retirado' | null>(null)
   const [estadoFechaRetiro, setEstadoFechaRetiro] = useState(hoyISO())
   const [estadoMotivo, setEstadoMotivo] = useState('')
   const [estadoEnviando, setEstadoEnviando] = useState(false)
   const [estadoError, setEstadoError] = useState<string | null>(null)
 
-  const abrirCambiarEstado = (acuerdo: AcuerdoFuneraria, accion: 'activo' | 'suspendido' | 'retirado') => {
+  const abrirCambiarEstado = (acuerdo: AcuerdoParaEstado, accion: 'activo' | 'suspendido' | 'retirado') => {
     cerrarMenuAcciones()
     setEstadoAcuerdo(acuerdo)
     setEstadoAccion(accion)
@@ -830,6 +862,125 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   }
 
   // ============================================
+  // MODAL: IR A ACUERDO (y "Exportar a Salud" desde la pantalla principal)
+  // ============================================
+  // Igual que "Ir a acuerdo" de Salud (15/12): con el número de acuerdo o el
+  // expediente se abre el detalle del acuerdo de funeraria. Si el titular
+  // tiene varios acuerdos, se elige cuál. "Exportar a Salud" (menú Más) usa
+  // la misma búsqueda: abre el detalle y encima la ventana de Exportar.
+  // "Retirar acuerdo" y "Eliminar" (menú Más, 15/12) también: primero se
+  // pregunta el acuerdo y luego se abre la misma acción que tiene cada fila.
+  type DestinoIrAcuerdo = 'ver' | 'exportar' | 'retirar' | 'eliminar'
+  const [irAcuerdoAbierto, setIrAcuerdoAbierto] = useState(false)
+  const [irAcuerdoDestino, setIrAcuerdoDestino] = useState<DestinoIrAcuerdo>('ver')
+  const [irAcuerdoInput, setIrAcuerdoInput] = useState('')
+  const [irAcuerdoBuscando, setIrAcuerdoBuscando] = useState(false)
+  const [irAcuerdoError, setIrAcuerdoError] = useState<string | null>(null)
+  const [irAcuerdoOpciones, setIrAcuerdoOpciones] = useState<funerariaService.AcuerdoFunerariaPorSocio[]>([])
+  // Exportar a Salud espera a que el detalle del acuerdo termine de cargar
+  const [exportarTrasAbrirDetalle, setExportarTrasAbrirDetalle] = useState(false)
+
+  const abrirIrAcuerdo = (destino: DestinoIrAcuerdo) => {
+    setIrAcuerdoDestino(destino)
+    setIrAcuerdoInput('')
+    setIrAcuerdoError(null)
+    setIrAcuerdoOpciones([])
+    setIrAcuerdoAbierto(true)
+  }
+
+  const irAlAcuerdo = async (acuerdo: { id: number; estado: string; numero_acuerdo: string | null }) => {
+    const numero = acuerdo.numero_acuerdo || 'sin número'
+    if (irAcuerdoDestino === 'exportar' && acuerdo.estado === 'retirado') {
+      setIrAcuerdoError(`El acuerdo ${numero} está retirado: no se puede exportar a Salud.`)
+      return
+    }
+    if (irAcuerdoDestino === 'retirar' && acuerdo.estado === 'retirado') {
+      setIrAcuerdoError(`El acuerdo ${numero} ya está retirado.`)
+      return
+    }
+
+    if (irAcuerdoDestino === 'retirar') {
+      // La ventana de retiro muestra el titular: se trae el acuerdo completo
+      const respuesta = await funerariaService.obtenerAcuerdo(acuerdo.id)
+      if (!respuesta.success) throw new Error('No fue posible cargar el acuerdo')
+      setIrAcuerdoAbierto(false)
+      abrirCambiarEstado(respuesta.data, 'retirado')
+      return
+    }
+    if (irAcuerdoDestino === 'eliminar') {
+      setIrAcuerdoAbierto(false)
+      await eliminarAcuerdoAccion(acuerdo)
+      return
+    }
+
+    setIrAcuerdoAbierto(false)
+    setExportarTrasAbrirDetalle(irAcuerdoDestino === 'exportar')
+    void abrirFicha(acuerdo)
+  }
+
+  // Elegido de la lista cuando el titular tiene varios acuerdos
+  const elegirAcuerdoDeLista = (acuerdo: funerariaService.AcuerdoFunerariaPorSocio) => {
+    setIrAcuerdoError(null)
+    irAlAcuerdo(acuerdo).catch((err) => setIrAcuerdoError(getErrorMessage(err)))
+  }
+
+  const buscarIrAcuerdo = async () => {
+    const valor = irAcuerdoInput.trim().toUpperCase()
+    if (!valor) return
+
+    setIrAcuerdoBuscando(true)
+    setIrAcuerdoError(null)
+    setIrAcuerdoOpciones([])
+
+    let exacto: AcuerdoFuneraria | undefined
+    try {
+      // 1) Número de acuerdo exacto (la búsqueda del servidor es "contiene")
+      const porNumero = await funerariaService.obtenerAcuerdos({ buscar: valor, limit: 100 })
+      exacto = (porNumero.data ?? []).find((a) => (a.numero_acuerdo || '').toUpperCase() === valor)
+    } catch {
+      // Continúa intentando por expediente
+    }
+
+    try {
+      if (exacto) {
+        await irAlAcuerdo(exacto)
+        return
+      }
+
+      // 2) Expediente del titular: sus acuerdos de funeraria
+      const socio = await sociosService.buscarSocioPorExpediente(valor)
+      if (!socio.success || !socio.data) throw new Error('No se encontró ningún acuerdo o expediente con ese dato')
+
+      const respuesta = await funerariaService.obtenerAcuerdosPorSocio(socio.data.id)
+      const todos = respuesta.data ?? []
+      if (todos.length === 0) throw new Error('Este socio no tiene ningún acuerdo de funeraria')
+
+      // Primero los vigentes; si solo tiene retirados, se muestran esos.
+      // Para eliminar se muestran todos: también se puede borrar uno retirado.
+      const vigentes = todos.filter((a) => a.estado !== 'retirado')
+      const candidatos = irAcuerdoDestino === 'eliminar' || vigentes.length === 0 ? todos : vigentes
+      if (candidatos.length === 1) {
+        await irAlAcuerdo(candidatos[0]!)
+        return
+      }
+      setIrAcuerdoOpciones(candidatos)
+    } catch (err) {
+      setIrAcuerdoError(getErrorMessage(err) || 'No se encontró ningún acuerdo o expediente con ese dato')
+    } finally {
+      setIrAcuerdoBuscando(false)
+    }
+  }
+
+  // Cuando el detalle pedido por "Exportar a Salud" termina de cargar, se abre Exportar
+  useEffect(() => {
+    if (!exportarTrasAbrirDetalle || drawerCargando) return
+    setExportarTrasAbrirDetalle(false)
+    // Si el detalle no se pudo abrir, no queda nada pendiente
+    if (drawerAbierto && acuerdoDetalle) void abrirExportarSalud()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exportarTrasAbrirDetalle, drawerCargando, drawerAbierto, acuerdoDetalle])
+
+  // ============================================
   // CARGA DE DATOS
   // ============================================
   const cargarEstadisticas = async () => {
@@ -1007,6 +1158,8 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   ): PrintableFichaAcuerdoProps => ({
     servicio: 'FUNERARIA',
     numero_acuerdo: detalle.numero_acuerdo || 'S/N',
+    // El de ESTE acuerdo: si el titular tiene otro, ese tiene el suyo
+    codigo_social: detalle.codigo_social ?? null,
     fecha_inicio: detalle.fecha_inicio,
     estado: detalle.estado,
     socio: {
@@ -1085,7 +1238,7 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
     }
   }
 
-  const eliminarAcuerdoAccion = async (acuerdo: AcuerdoFuneraria) => {
+  const eliminarAcuerdoAccion = async (acuerdo: Pick<AcuerdoFuneraria, 'id' | 'numero_acuerdo'>) => {
     cerrarMenuAcciones()
     const confirmado = window.confirm(
       `¿Eliminar definitivamente el acuerdo ${acuerdo.numero_acuerdo || acuerdo.id}? Esta acción solo se permite si no tiene movimientos registrados.`
@@ -1568,27 +1721,84 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
           </div>
 
           {/* A la derecha, los botones de las funciones */}
+          {/* Mismo orden que Salud (15/12): Ir a acuerdo, Nuevo, Traspaso y Más */}
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" onClick={abrirElegirListado} isLoading={listadoCargando}>
-              <Printer className="w-4 h-4" />
-              Imprimir listado
+            <Button variant="outline" size="sm" onClick={() => abrirIrAcuerdo('ver')}>
+              <FileSearch className="w-4 h-4" />
+              Ir a acuerdo
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void abrirReporteSuspendidos()}>
-              <FileSpreadsheet className="w-4 h-4" />
-              Reporte Suspendidos
-            </Button>
-            {puedeEscribir && (
-              <Button variant="outline" size="sm" onClick={() => abrirTraspaso()}>
-                <ArrowRightLeft className="w-4 h-4" />
-                Traspaso
-              </Button>
-            )}
             {puedeEscribir && (
               <Button size="sm" onClick={() => setWizardAbierto(true)}>
                 <PlusCircle className="w-4 h-4" />
                 Nuevo Acuerdo
               </Button>
             )}
+            {puedeEscribir && (
+              <Button variant="outline" size="sm" onClick={() => abrirTraspaso()}>
+                <ArrowRightLeft className="w-4 h-4" />
+                Traspaso
+              </Button>
+            )}
+            {/* Se despliega hacia arriba (15/12) */}
+            <ActionMenu
+              align="end"
+              side="top"
+              trigger={
+                <button
+                  type="button"
+                  title="Más acciones"
+                  disabled={listadoCargando}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 px-3 py-1.5 text-sm font-medium text-neutral-700 transition hover:bg-neutral-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1 disabled:opacity-50"
+                >
+                  {listadoCargando ? <Loader2 className="h-4 w-4 animate-spin" /> : <MoreHorizontal className="h-4 w-4" />}
+                  Más
+                </button>
+              }
+              groups={[
+                [
+                  {
+                    key: 'imprimir-listado',
+                    label: 'Imprimir listado',
+                    icon: <Printer className="h-4 w-4 text-neutral-500" />,
+                    onSelect: () => void abrirElegirListado(),
+                  },
+                  {
+                    key: 'reporte-suspendidos',
+                    label: 'Reporte suspendidos',
+                    icon: <FileSpreadsheet className="h-4 w-4 text-emerald-600" />,
+                    onSelect: () => void abrirReporteSuspendidos(),
+                  },
+                ],
+                puedeEscribir
+                  ? [
+                      {
+                        key: 'exportar-salud',
+                        label: 'Exportar a Salud',
+                        icon: <Upload className="h-4 w-4 text-primary-600" />,
+                        onSelect: () => abrirIrAcuerdo('exportar'),
+                      },
+                      {
+                        key: 'retirar',
+                        label: 'Retirar acuerdo',
+                        icon: <UserMinus className="h-4 w-4 text-amber-600" />,
+                        onSelect: () => abrirIrAcuerdo('retirar'),
+                      },
+                    ]
+                  : [],
+                // Igual que Salud: Eliminar va aparte y en rojo, con su propio permiso
+                puedeEliminar
+                  ? [
+                      {
+                        key: 'eliminar',
+                        label: 'Eliminar',
+                        icon: <Trash2 className="h-4 w-4" />,
+                        onSelect: () => abrirIrAcuerdo('eliminar'),
+                        tone: 'danger' as const,
+                      },
+                    ]
+                  : [],
+              ]}
+            />
           </div>
         </div>
 
@@ -2062,12 +2272,24 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
               </p>
             </div>
 
+            {/* Retirado (o suspendido) no puede crear acuerdos: se avisa y no se deja confirmar */}
+            {wizardNoPuedeCrear && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">
+                {wizardNoPuedeCrear}
+              </div>
+            )}
+
             <div className="flex gap-3">
               <Button variant="outline" onClick={() => setWizardPaso(2)} className="flex-1">
                 <ArrowLeft className="w-4 h-4" />
                 Atrás
               </Button>
-              <Button onClick={() => void confirmarNuevoAcuerdo()} isLoading={wizardEnviando} className="flex-1">
+              <Button
+                onClick={() => void confirmarNuevoAcuerdo()}
+                isLoading={wizardEnviando}
+                disabled={!!wizardNoPuedeCrear}
+                className="flex-1"
+              >
                 Confirmar y Crear
               </Button>
             </div>
@@ -2141,7 +2363,7 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
                 {/* Modificar del titular, igual que en Salud: N° de acuerdo y fecha de inicio */}
                 {puedeEscribir && acuerdoDetalle.estado !== 'retirado' && (
                   <button
-                    title="Modificar (N° de acuerdo y fecha de inicio)"
+                    title="Modificar (N° de acuerdo, fecha de inicio y código sociales)"
                     onClick={() => abrirModalEditar(acuerdoDetalle)}
                     className="inline-flex items-center gap-1 rounded-md border border-primary-200 px-2 py-0.5 text-xs font-medium text-primary-700 hover:bg-primary-50"
                   >
@@ -2496,6 +2718,78 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
             onChange={(e) => setEditFechaInicio(e.target.value)}
             required
           />
+          <Input
+            label="Cod. Sociales"
+            value={editCodigoSocial}
+            onChange={(e) => setEditCodigoSocial(valorEnMayusculas(e))}
+            placeholder="Código de programas sociales de este acuerdo"
+            maxLength={30}
+          />
+        </div>
+      </Modal>
+
+      {/* ============================================ */}
+      {/* MODAL: IR A ACUERDO / EXPORTAR A SALUD */}
+      {/* ============================================ */}
+      <Modal
+        open={irAcuerdoAbierto}
+        onClose={() => setIrAcuerdoAbierto(false)}
+        title={
+          irAcuerdoDestino === 'exportar'
+            ? 'Exportar a Salud'
+            : irAcuerdoDestino === 'retirar'
+              ? 'Retirar Acuerdo de Funeraria'
+              : irAcuerdoDestino === 'eliminar'
+                ? 'Eliminar Acuerdo de Funeraria'
+                : 'Buscar Acuerdo de Funeraria'
+        }
+        description={
+          irAcuerdoDestino === 'exportar'
+            ? 'Indica el acuerdo de funeraria cuya información se copiará a Salud. En Funeraria no se borra nada.'
+            : irAcuerdoDestino === 'retirar'
+              ? 'Indica el acuerdo de funeraria que se va a retirar.'
+              : irAcuerdoDestino === 'eliminar'
+                ? 'Indica el acuerdo de funeraria que se va a eliminar. Solo se permite si no tiene movimientos registrados.'
+                : undefined
+        }
+        size="sm"
+      >
+        {irAcuerdoError && (
+          <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700">{irAcuerdoError}</div>
+        )}
+        <div className="space-y-4">
+          <Input
+            label="Número de expediente o número de acuerdo"
+            value={irAcuerdoInput}
+            onChange={(e) => setIrAcuerdoInput(valorEnMayusculas(e))}
+            data-enter-propio
+            onKeyDown={(e) => e.key === 'Enter' && void buscarIrAcuerdo()}
+            autoFocus
+          />
+          <Button onClick={() => void buscarIrAcuerdo()} isLoading={irAcuerdoBuscando} className="w-full">
+            <Search className="w-4 h-4" />
+            Buscar
+          </Button>
+
+          {irAcuerdoOpciones.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-sm text-neutral-600">Este socio tiene varios acuerdos de funeraria. Elige uno:</p>
+              {irAcuerdoOpciones.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => elegirAcuerdoDeLista(a)}
+                  className="flex w-full items-center justify-between gap-3 rounded-lg border border-neutral-200 px-3 py-2 text-left transition hover:border-primary-300 hover:bg-primary-50/50"
+                >
+                  <div>
+                    <p className="font-mono text-sm font-semibold text-neutral-900">{a.numero_acuerdo || 'Sin número'}</p>
+                    <p className="text-xs text-neutral-500">Desde {formatearFecha(a.fecha_inicio)}</p>
+                  </div>
+                  {badgeEstado(a.estado)}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </Modal>
 
@@ -2545,6 +2839,8 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
             placeholder="Ej: 12345678 o 12345678-1"
             helperText="Números, letras y guión (-). Menor sin cédula: escribe MENOR y se le asigna MENOR-1, MENOR-2…"
           />
+          {cneBeneficiario.consultando && <p className="text-xs text-neutral-500">Consultando el CNE…</p>}
+          {cneBeneficiario.aviso && <p className={claseAvisoCne(cneBeneficiario.aviso)}>{cneBeneficiario.aviso.texto}</p>}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Input
               label="Nombre *"

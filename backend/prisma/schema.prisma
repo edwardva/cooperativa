@@ -810,6 +810,10 @@ model TipoPrestamo {
   // Gastos medicos y medicamentos: al socio trabajador se le da directo, sin
   // fianza ni reunion; al que no es trabajador, como siempre (04/12)
   trabajador_sin_fianza Boolean @default(false)
+  // Gastos medicos para el socio que NO es trabajador (15/12): lleva interes y
+  // un respaldo (ahorro propio + fiadores) de solo un porcentaje del prestamo,
+  // el del parametro PORCENTAJE_FIANZA_GASTOS_MEDICOS_SOCIO (50 por defecto)
+  respaldo_parcial     Boolean  @default(false)
   // Moneda en que se otorga esta categoria. En el sistema actual es una
   // propiedad del TIPO ("linea blanca" se da en divisas, "efectivo" en
   // bolivares), lo que resuelve la duda de la reunion: divisa no es una
@@ -857,6 +861,11 @@ model Prestamo {
   /// Aval de retiro que lo respalda (04/12). Se bloquea sólo a título
   /// informativo: lo que sigue bloqueado es lo que falte pagar, hasta este monto
   aval_retiro_usd      Decimal @default(0) @db.Decimal(12, 2)
+  /// Qué parte del saldo debe estar respaldada (ahorro propio + fiadores), en %.
+  /// 100 en todos, salvo gastos médicos del socio no trabajador (15/12), que
+  /// guarda el parámetro vigente al otorgarlo: si el admin lo cambia después,
+  /// los préstamos ya dados no se tocan
+  porcentaje_respaldo  Decimal @default(100) @db.Decimal(5, 2)
   /// Al saldar se devuelve el ahorro propio una sola vez
   garantias_liberadas  Boolean @default(false)
 
@@ -1024,6 +1033,35 @@ enum EstadoCuota {
 // COLECTA / CAJA
 // ============================================
 
+/// Pago masivo de salud de una feria (15/12), como "Gen. Pago Ferias" del
+/// sistema actual: la feria descuenta la salud a sus socios trabajadores y la
+/// paga junta. Se elige la ubicación y hasta qué semana; cada socio queda con
+/// su propia colecta y sus acuerdos de salud adelantados hasta esa semana.
+model PagoMasivoFeria {
+  id                  Int      @id @default(autoincrement())
+  ubicacion_id        Int
+  ano                 Int
+  semana              Int
+  fecha_pago          DateTime @db.Date
+  documento           String   @db.VarChar(50)
+  monto_recibido_bs   Decimal  @db.Decimal(14, 2)
+  monto_calculado_usd Decimal  @db.Decimal(12, 2)
+  monto_calculado_bs  Decimal  @db.Decimal(14, 2)
+  tasa_cambio         Decimal  @db.Decimal(10, 4)
+  cantidad_socios     Int
+  cantidad_acuerdos   Int
+  cantidad_semanas    Int
+  observaciones       String?  @db.Text
+  usuario_id          Int
+  caja_id             Int?
+  created_at          DateTime @default(now())
+
+  colectas Colecta[]
+
+  @@index([ubicacion_id, ano, semana])
+  @@map("pagos_masivos_feria")
+}
+
 model Colecta {
   id                Int      @id @default(autoincrement())
   socio_id          Int
@@ -1077,7 +1115,12 @@ model Colecta {
   caja_id Int?
   caja    Caja? @relation(fields: [caja_id], references: [id])
 
+  /// Pago masivo de salud de la feria que generó este cobro (15/12)
+  pago_masivo_id Int?
+  pago_masivo    PagoMasivoFeria? @relation(fields: [pago_masivo_id], references: [id])
+
   @@index([caja_id])
+  @@index([pago_masivo_id])
   @@index([ubicacion_id])
   @@index([socio_id])
   @@index([fecha_colecta])
@@ -1123,6 +1166,31 @@ model DetalleColecta {
   @@map("detalle_colecta")
 }
 
+/// Conciliación de caja (15/12): lo que el cajero tiene en físico al final del
+/// día, renglón por renglón (efectivo Bs, efectivo divisas, transferencia,
+/// pago móvil, punto de venta...), con su justificación. Mientras la caja está
+/// abierta (`cierre_id` null) se puede corregir todo; al cerrar queda unido al
+/// cierre y ya no se toca.
+model IngresoConciliacion {
+  id            Int      @id @default(autoincrement())
+  usuario_id    Int
+  caja_id       Int?
+  cierre_id     Int?
+  /// efectivo_bs, efectivo_usd, transferencia, pago_movil, punto_venta, deposito, otro
+  medio         String   @db.VarChar(30)
+  moneda        Moneda   @default(BS)
+  monto         Decimal  @db.Decimal(14, 2)
+  referencia    String?  @db.VarChar(100)
+  justificacion String?  @db.Text
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  cierre CierreCaja? @relation(fields: [cierre_id], references: [id])
+
+  @@index([usuario_id, cierre_id])
+  @@map("ingresos_conciliacion")
+}
+
 model CierreCaja {
   id                     Int      @id @default(autoincrement())
   usuario_id             Int
@@ -1149,8 +1217,15 @@ model CierreCaja {
   observaciones          String?  @db.Text
   created_at             DateTime @default(now())
 
+  /// Conciliación (15/12): lo que el cajero contó en físico, en Bs (las divisas
+  /// a la tasa del día) y su diferencia contra lo cobrado. Null si no concilió.
+  total_fisico_bs Decimal? @db.Decimal(14, 2)
+  diferencia_bs   Decimal? @db.Decimal(14, 2)
+  tasa_conciliacion Decimal? @db.Decimal(10, 4)
+
   // Relaciones
   usuario Usuario @relation(fields: [usuario_id], references: [id])
+  ingresos IngresoConciliacion[]
 
   /// La caja que se cerro. Cada caja cuadra la suya por separado.
   caja_id Int?

@@ -34,6 +34,7 @@ import {
   DollarSign,
   ListChecks,
   Search as SearchIcon,
+  Scale,
 } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
@@ -41,6 +42,7 @@ import { Badge } from '../components/ui/Badge'
 import * as colectaService from '../services/colectaService'
 import { cargarAnosConfirmados, periodoDeFecha } from '../services/semanasColectaService'
 import { CierreDelAno } from '../components/colecta/CierreDelAno'
+import { ConciliacionCaja } from '../components/colecta/ConciliacionCaja'
 import type {
   AsambleaOpcion,
   Cobrable,
@@ -232,6 +234,8 @@ export default function ColectaPage() {
   const [resumenTodas, setResumenTodas] = useState<ResumenDia | null>(null)
   const [previoCierre, setPrevioCierre] = useState<PrevioCierre | null>(null)
   const [modalCierre, setModalCierre] = useState(false)
+  // Conciliación de caja (15/12): lo cobrado por tipo contra lo contado en físico
+  const [modalConciliacion, setModalConciliacion] = useState(false)
   const [obsCierre, setObsCierre] = useState('')
   const [cerrando, setCerrando] = useState(false)
 
@@ -569,6 +573,9 @@ export default function ColectaPage() {
   useEffect(() => {
     const alPresionar = (e: KeyboardEvent) => {
       if (pestana !== 'cobrar') return
+      // Con el cierre o la conciliación abiertos no hay atajos de cobro: un
+      // Ctrl+Enter ahí no debe cobrar (15/12)
+      if (modalCierre || modalConciliacion) return
 
       // Con el resumen del cobro abierto, Esc solo lo cierra y no se cobra nada
       if (ventanaRecibo) {
@@ -593,7 +600,7 @@ export default function ColectaPage() {
       }
 
       // Esc no debe interferir mientras se escribe en un modal
-      if (e.key === 'Escape' && !modalCierre) {
+      if (e.key === 'Escape') {
         limpiar()
       }
     }
@@ -909,6 +916,10 @@ export default function ColectaPage() {
               </p>
             </div>
           )}
+          <Button variant="outline" onClick={() => setModalConciliacion(true)}>
+            <Scale className="h-4 w-4" />
+            Conciliación
+          </Button>
           <Button
             variant="outline"
             onClick={() => setModalCierre(true)}
@@ -1306,6 +1317,18 @@ export default function ColectaPage() {
                       </Button>
                     )}
                   </div>
+                  {socio?.socio_nuevo && (socio.semanas_minimas ?? 0) > 0 && (
+                    <p
+                      className={`mt-2 rounded-lg border px-3 py-2 text-xs ${
+                        semanas > 0 && semanas < (socio.semanas_minimas ?? 0)
+                          ? 'border-rose-200 bg-rose-50 text-rose-800'
+                          : 'border-sky-200 bg-sky-50 text-sky-900'
+                      }`}
+                    >
+                      Socio nuevo: se cobra la semana en curso y al menos una semana más (mínimo{' '}
+                      {socio.semanas_minimas} semanas).
+                    </p>
+                  )}
                   {/* El abono a ahorro va siempre a la vista: es lo que se usa cuando
                       al socio le sobra dinero despues de pagar sus semanas */}
                   {cuentasAhorro.length > 0 && (
@@ -1923,6 +1946,15 @@ export default function ColectaPage() {
         </>
       )}
 
+      <ConciliacionCaja
+        open={modalConciliacion}
+        onClose={() => setModalConciliacion(false)}
+        onCerrarCaja={() => {
+          setModalConciliacion(false)
+          setModalCierre(true)
+        }}
+      />
+
       {/* MODAL: CIERRE DE CAJA */}
       {modalCierre && previoCierre && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
@@ -2011,6 +2043,18 @@ export default function ColectaPage() {
             <div className="flex justify-end gap-2 border-t border-neutral-200 px-6 py-4">
               <Button variant="ghost" onClick={() => setModalCierre(false)} disabled={cerrando}>
                 Cancelar
+              </Button>
+              {/* Conciliar e imprimir antes de cerrar (15/12) */}
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setModalCierre(false)
+                  setModalConciliacion(true)
+                }}
+                disabled={cerrando}
+              >
+                <Scale className="h-4 w-4" />
+                Conciliación e impresión
               </Button>
               <Button onClick={() => void confirmarCierre()} disabled={cerrando}>
                 {cerrando ? (

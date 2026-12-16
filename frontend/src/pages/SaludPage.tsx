@@ -73,8 +73,10 @@ import type { Socio } from '../services/sociosService'
 import { getErrorCode, getErrorDetalles, getErrorMessage, getErrorMessageDetallado } from '../services/api'
 import { formatearFecha, calcularEdad } from '../utils/formatters'
 import { valorEnMayusculas } from '../utils/mayusculas'
+import { motivoNoPuedeCrearAcuerdo } from '../utils/socioHabilitado'
 import { usePermissions } from '../store/authStore'
 import { DistintivoTrabajadorTriunfo } from '../components/socios/DistintivoTrabajadorTriunfo'
+import { useNombresCne, claseAvisoCne } from '../hooks/useNombresCne'
 
 type Tab = 'activo' | 'suspendido' | 'retirado' | 'todos'
 
@@ -261,6 +263,8 @@ const handleSort = (field: string) => {
   const [wizardBuscando, setWizardBuscando] = useState(false)
   const [wizardError, setWizardError] = useState<string | null>(null)
   const [wizardSocio, setWizardSocio] = useState<Socio | null>(null)
+  // Solo cuando el socio no puede crear acuerdos (retirado o suspendido) se inhabilita Confirmar
+  const wizardNoPuedeCrear = wizardSocio ? motivoNoPuedeCrearAcuerdo(wizardSocio, 'salud') : null
   const [wizardNumeroAcuerdo, setWizardNumeroAcuerdo] = useState('')
   const [wizardFechaInicio, setWizardFechaInicio] = useState(hoyISO())
   const [wizardEnviando, setWizardEnviando] = useState(false)
@@ -598,6 +602,13 @@ const handleSort = (field: string) => {
   // Persona de otro expediente (p. ej. un socio que es beneficiario aquí): solo
   // se cambia su parentesco en este acuerdo; sus datos se modifican allá
   const beneficiarioDeOtroExpediente = Boolean(beneficiarioEditando?.expediente_propio)
+
+  // Nombres del CNE al escribir la cédula de un beneficiario nuevo (15/12)
+  const cneBeneficiario = useNombresCne(beneficiarioForm.cedula, {
+    activo: beneficiarioModalAbierto && !beneficiarioDeOtroExpediente && beneficiarioForm.cedula !== (beneficiarioEditando?.cedula ?? ''),
+    alEncontrar: (datos) =>
+      setBeneficiarioForm((f) => ({ ...f, nombre: datos.nombres.toUpperCase(), apellido: datos.apellidos.toUpperCase() })),
+  })
 
   // Solo beneficiarios: los datos del socio titular del acuerdo se modifican
   // en el módulo de Socios, nunca desde aquí (el backend también lo rechaza)
@@ -2084,12 +2095,22 @@ const handleSort = (field: string) => {
             </div>
             <p className="text-xs text-neutral-500">Al confirmar se abrirá el detalle del acuerdo para agregar a los beneficiarios.</p>
 
+            {/* Retirado (o suspendido) no puede crear acuerdos: se avisa y no se deja confirmar */}
+            {wizardNoPuedeCrear && (
+              <Alert variant="error">{wizardNoPuedeCrear}</Alert>
+            )}
+
             <div className="flex gap-3">
               <Button variant="outline" onClick={() => setWizardPaso(2)} className="flex-1">
                 <ArrowLeft className="w-4 h-4" />
                 Atrás
               </Button>
-              <Button onClick={() => void confirmarNuevoAcuerdo()} isLoading={wizardEnviando} className="flex-1">
+              <Button
+                onClick={() => void confirmarNuevoAcuerdo()}
+                isLoading={wizardEnviando}
+                disabled={!!wizardNoPuedeCrear}
+                className="flex-1"
+              >
                 Guardar acuerdo
               </Button>
             </div>
@@ -2366,6 +2387,12 @@ const handleSort = (field: string) => {
             placeholder="Ej: 12345678 o 12345678-1"
             helperText={beneficiarioDeOtroExpediente ? undefined : 'Números, letras y guión (-). Menor sin cédula: escribe MENOR y se le asigna MENOR-1, MENOR-2…'}
           />
+          {(cneBeneficiario.consultando || cneBeneficiario.aviso) && (
+            <div className="sm:col-span-2">
+              {cneBeneficiario.consultando && <p className="text-xs text-neutral-500">Consultando el CNE…</p>}
+              {cneBeneficiario.aviso && <p className={claseAvisoCne(cneBeneficiario.aviso)}>{cneBeneficiario.aviso.texto}</p>}
+            </div>
+          )}
           <Select
             label="Parentesco"
             value={beneficiarioForm.parentesco}

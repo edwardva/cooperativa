@@ -38,9 +38,10 @@ const HORIZONTE_SEMANAS = 60;
 /**
  * Crea las semanas que falten desde hoy hasta el horizonte.
  *
- * La tasa se hereda de la última semana conocida: es un valor de arranque para
- * que la semana exista, no una decisión. El lunes, cuando la cooperativa fija
- * la tasa del BCV, se actualiza esa semana desde la pantalla correspondiente.
+ * La tasa de arranque es la del día (Parámetros); sólo si no hay se hereda la
+ * de la última semana. Antes era al revés y todas las semanas nuevas quedaban
+ * con la misma tasa vieja (820,10 desde septiembre). Colecta cobra con la del
+ * día de todos modos (15/12).
  *
  * Es idempotente: se puede llamar en cada arranque sin duplicar nada.
  */
@@ -53,14 +54,14 @@ export async function asegurarSemanas(desde?: Periodo): Promise<{ creadas: numbe
   });
   const yaEstan = new Set(existentes.map((s) => `${s.ano}-${s.semana}`));
 
-  // Tasa de arranque: la de la última semana cargada, o la del parámetro
+  // Tasa de arranque: la del parámetro, o la de la última semana cargada
   const ultima = await prisma.semanaColecta.findFirst({
     orderBy: [{ ano: 'desc' }, { semana: 'desc' }],
   });
   const parametroTasa = await prisma.parametroSistema.findUnique({
     where: { clave: 'TASA_CAMBIO_USD_BS' },
   });
-  const tasaBase = Number(ultima?.tasa_usd_bs ?? parametroTasa?.valor ?? 0) || 0;
+  const tasaBase = Number(parametroTasa?.valor ?? 0) || Number(ultima?.tasa_usd_bs ?? 0) || 0;
 
   const nuevas = [];
   for (let i = 0; i < HORIZONTE_SEMANAS; i++) {

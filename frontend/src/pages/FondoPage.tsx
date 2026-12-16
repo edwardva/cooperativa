@@ -31,6 +31,7 @@ import type { Socio } from '../services/sociosService'
 import { getErrorMessage } from '../services/api'
 import { usePermissions } from '../store/authStore'
 import { DistintivoTrabajadorTriunfo } from '../components/socios/DistintivoTrabajadorTriunfo'
+import { useNombresCne, claseAvisoCne } from '../hooks/useNombresCne'
 
 const money = (v: number | string | null | undefined) =>
   Number(v ?? 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -411,6 +412,12 @@ export default function FondoPage() {
   // ---------------------------------------------------------------- Familiares
   const familiarVacio = { id: 0, cedula: '', nombre: '', apellido: '', parentesco: 'hijo' as ParentescoFondo, fecha_nacimiento: '', telefono: '' }
   const [editFam, setEditFam] = useState<typeof familiarVacio | null>(null)
+  // Familiar nuevo: nombres del CNE al escribir la cédula (15/12)
+  const cneFamiliar = useNombresCne(editFam?.cedula ?? '', {
+    activo: editFam !== null && editFam.id === 0,
+    alEncontrar: (datos) =>
+      setEditFam((f) => f && { ...f, nombre: datos.nombres.toUpperCase(), apellido: datos.apellidos.toUpperCase() }),
+  })
 
   const guardarFamiliar = async () => {
     if (!socio || !editFam) return
@@ -1386,6 +1393,8 @@ export default function FondoPage() {
               <label className="text-sm">
                 <span className={etiqueta}>Cédula</span>
                 <input value={editFam.cedula} onChange={(e) => setEditFam({ ...editFam, cedula: e.target.value.replace(/\D/g, '') })} maxLength={11} className={control} />
+                {cneFamiliar.consultando && <span className="mt-1 block text-xs text-neutral-500">Consultando el CNE…</span>}
+                {cneFamiliar.aviso && <span className={`mt-1 block ${claseAvisoCne(cneFamiliar.aviso)}`}>{cneFamiliar.aviso.texto}</span>}
               </label>
               <label className="text-sm">
                 <span className={etiqueta}>Fecha de nacimiento</span>

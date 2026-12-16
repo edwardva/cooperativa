@@ -39,6 +39,7 @@ import type { ResultadoIdentificacion } from '../services/personasService'
 import { useEnterNavigation } from '../hooks/useEnterNavigation'
 import { usePermissions } from '../store/authStore'
 import { prepararFoto } from '../utils/imagen'
+import { useNombresCne, claseAvisoCne } from '../hooks/useNombresCne'
 
 /** Sector: socio particular, con ahorro. Feria: socio de feria, sólo salud */
 type TipoUbicacion = 'sector' | 'feria'
@@ -376,6 +377,12 @@ export const SociosPage = () => {
   // Nombres y apellidos que dio el CNE para la cédula escrita: no se pueden
   // cambiar a mano (04/12). Al cambiar la cédula se sueltan y se vuelve a consultar.
   const [nombresCne, setNombresCne] = useState<{ cedula: string; nombre: string; apellido: string } | null>(null)
+  // Persona autorizada: su nombre del CNE al escribir la cédula (15/12)
+  const cneAutorizado = useNombresCne(formData.autorizado_cedula, {
+    activo: modalAbierto && formData.autorizado_cedula !== (socioSeleccionado?.autorizado_cedula ?? ''),
+    alEncontrar: (datos) =>
+      setFormData((f) => ({ ...f, autorizado_nombre: `${datos.nombres} ${datos.apellidos}`.toUpperCase() })),
+  })
   // Lo que se lleno solo (CNE o ficha de la persona) y con que cedula. Si el
   // operador corrige la cedula, eso se borra y se vuelve a consultar: antes se
   // quedaban los nombres de la primera cedula (observacion del 07/11). Lo que
@@ -2004,6 +2011,8 @@ export const SociosPage = () => {
                       onChange={(e) => actualizarCampo('autorizado_cedula', e.target.value.replace(/\D/g, ''))}
                       className={controlClass}
                     />
+                    {cneAutorizado.consultando && <span className="mt-1 block text-xs text-neutral-500">Consultando el CNE…</span>}
+                    {cneAutorizado.aviso && <span className={`mt-1 block ${claseAvisoCne(cneAutorizado.aviso)}`}>{cneAutorizado.aviso.texto}</span>}
                   </label>
                 </div>
 

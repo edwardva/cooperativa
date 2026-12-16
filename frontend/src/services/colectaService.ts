@@ -208,6 +208,10 @@ export interface SocioColecta {
   servicios: ResumenServicio[]
   prestamos: Cobrable[]
   semanas_para_ponerse_al_dia: number
+  /** Inscrito hace poco y sin cobros: semana en curso y al menos una más (15/12) */
+  socio_nuevo?: boolean
+  /** Mínimo del primer cobro de un socio nuevo; 0 si no aplica */
+  semanas_minimas?: number
   paquete_sugerido: PaqueteSemanal
 
   /** Indicadores de cabecera: ult_sem, atraso y suspendido */
@@ -657,6 +661,89 @@ export const cerrarCaja = async (observaciones?: string | null): Promise<Respues
   return response.data
 }
 
+// ============================================
+// CONCILIACION DE CAJA (15/12)
+// ============================================
+
+export type MedioConciliacion =
+  | 'efectivo_bs'
+  | 'efectivo_usd'
+  | 'transferencia'
+  | 'pago_movil'
+  | 'punto_venta'
+  | 'deposito'
+  | 'otro'
+
+export const MEDIOS_CONCILIACION: { valor: MedioConciliacion; nombre: string }[] = [
+  { valor: 'efectivo_bs', nombre: 'Efectivo bolívares' },
+  { valor: 'efectivo_usd', nombre: 'Efectivo divisas' },
+  { valor: 'transferencia', nombre: 'Transferencia bancaria' },
+  { valor: 'pago_movil', nombre: 'Pago móvil' },
+  { valor: 'punto_venta', nombre: 'Punto de venta' },
+  { valor: 'deposito', nombre: 'Depósito bancario' },
+  { valor: 'otro', nombre: 'Otro' },
+]
+
+/** Un renglón de lo que el cajero tiene en físico */
+export interface IngresoConciliacion {
+  id: number
+  medio: MedioConciliacion
+  moneda: 'BS' | 'USD'
+  monto: number
+  referencia: string | null
+  justificacion: string | null
+}
+
+export interface IngresoConciliacionInput {
+  medio: MedioConciliacion
+  moneda?: 'BS' | 'USD' | null
+  monto: number
+  referencia?: string | null
+  justificacion?: string | null
+}
+
+export interface Conciliacion {
+  desde: string
+  hasta: string
+  cajero: string
+  tasa: number
+  cantidad_transacciones: number
+  /** Lo cobrado por tipo: ahorro, funeraria, salud, reintegros, capital e interés */
+  sistema: { clave: string; concepto: string; cantidad: number; usd: number; bs: number }[]
+  total_sistema_usd: number
+  total_sistema_bs: number
+  ingresos: IngresoConciliacion[]
+  fisico_por_medio: { medio: MedioConciliacion; nombre: string; moneda: 'BS' | 'USD'; monto: number; bs: number }[]
+  total_fisico_bs: number
+  /** Positivo: sobra en caja; negativo: falta */
+  diferencia_bs: number
+}
+
+export const obtenerConciliacion = async (): Promise<Respuesta<Conciliacion>> => {
+  const response = await apiClient.get('/colecta/conciliacion')
+  return response.data
+}
+
+export const crearIngresoConciliacion = async (
+  data: IngresoConciliacionInput
+): Promise<Respuesta<IngresoConciliacion>> => {
+  const response = await apiClient.post('/colecta/conciliacion/ingresos', data)
+  return response.data
+}
+
+export const actualizarIngresoConciliacion = async (
+  id: number,
+  data: IngresoConciliacionInput
+): Promise<Respuesta<IngresoConciliacion>> => {
+  const response = await apiClient.put(`/colecta/conciliacion/ingresos/${id}`, data)
+  return response.data
+}
+
+export const eliminarIngresoConciliacion = async (id: number): Promise<Respuesta<{ id: number }>> => {
+  const response = await apiClient.delete(`/colecta/conciliacion/ingresos/${id}`)
+  return response.data
+}
+
 export const listarCierres = async (): Promise<Respuesta<CierreCaja[]>> => {
   const response = await apiClient.get('/colecta/cierres')
   return response.data
@@ -698,6 +785,8 @@ export interface FilaFuneraria {
   acuerdo: string
   nombre: string
   semana: number | null
+  /** Año de esa semana: un pago que cruza de año sale en dos lineas */
+  ano: number | null
   monto_bs: number
 }
 
@@ -804,5 +893,94 @@ export const obtenerHistorialRapido = async (
   id: number
 ): Promise<Respuesta<HistorialRapido>> => {
   const response = await apiClient.get(`/colecta/historial/${servicio}/${id}`)
+  return response.data
+}
+
+// ============================================
+// PAGO MASIVO DE SALUD DE UNA FERIA (15/12)
+// ============================================
+
+export interface AcuerdoPagoMasivo {
+  acuerdo_id: number
+  numero_acuerdo: string | null
+  beneficiario: string
+  estado: string
+  cobertura_texto: string
+  semanas: number
+  tarifa_usd: number
+  monto_usd: number
+}
+
+export interface SocioPagoMasivo {
+  socio_id: number
+  codigo_socio: string
+  cedula: string
+  nombre: string
+  acuerdos: AcuerdoPagoMasivo[]
+  semanas: number
+  monto_usd: number
+}
+
+export interface PreviaPagoMasivo {
+  ubicacion: { id: number; codigo: string; nombre: string }
+  hasta: { ano: number; semana: number }
+  hasta_texto: string
+  semana_actual: { ano: number; semana: number }
+  semana_actual_texto: string
+  tasa: number
+  tarifa_salud_usd: number
+  socios: SocioPagoMasivo[]
+  socios_sin_salud: number
+  resumen: { socios: number; acuerdos: number; semanas: number; monto_usd: number }
+  monto_bs: number
+}
+
+export interface PagoMasivoResumen {
+  id: number
+  ubicacion: string
+  ano: number
+  semana: number
+  fecha_pago: string
+  documento: string
+  monto_recibido_bs: number
+  monto_calculado_usd: number
+  monto_calculado_bs: number
+  tasa_cambio: number
+  cantidad_socios: number
+  cantidad_acuerdos: number
+  cantidad_semanas: number
+  observaciones: string | null
+  usuario: string
+  created_at: string
+  colectas_reversadas: number
+}
+
+export const previoPagoMasivoFeria = async (params: {
+  ubicacion_id: number
+  /** Sin semana/año el servidor usa la semana en curso */
+  ano?: number
+  semana?: number
+}): Promise<Respuesta<PreviaPagoMasivo>> => {
+  const response = await apiClient.get('/colecta/masivo-feria/previo', { params })
+  return response.data
+}
+
+export const registrarPagoMasivoFeria = async (datos: {
+  ubicacion_id: number
+  ano: number
+  semana: number
+  fecha_pago: string
+  documento: string
+  monto_recibido_bs: number
+  observaciones?: string | null
+  esperado: { socios: number; monto_usd: number }
+  aceptar_diferencia?: boolean
+}): Promise<Respuesta<{ id: number; socios: number; monto_usd: number; monto_bs: number; diferencia_bs: number }>> => {
+  const response = await apiClient.post('/colecta/masivo-feria', datos)
+  return response.data
+}
+
+export const listarPagosMasivosFeria = async (ubicacion_id?: number): Promise<Respuesta<PagoMasivoResumen[]>> => {
+  const response = await apiClient.get('/colecta/masivo-feria', { params: { ubicacion_id } })
   return response.data
 }

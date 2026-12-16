@@ -17,6 +17,8 @@ export interface ActionMenuProps {
   /** Ítems agrupados; cada grupo se separa del siguiente con una línea divisoria. */
   groups: ActionMenuItem[][]
   align?: 'start' | 'end'
+  /** Hacia dónde se despliega; por defecto hacia abajo. */
+  side?: 'top' | 'bottom'
 }
 
 const toneStyles: Record<NonNullable<ActionMenuItem['tone']>, string> = {
@@ -32,7 +34,7 @@ const toneStyles: Record<NonNullable<ActionMenuItem['tone']>, string> = {
  * colisión, cierre por click-afuera/Escape y navegación por teclado sin
  * matemática manual (a diferencia del portal + useLayoutEffect que reemplaza).
  */
-export const ActionMenu = ({ trigger, groups, align = 'end' }: ActionMenuProps) => {
+export const ActionMenu = ({ trigger, groups, align = 'end', side = 'bottom' }: ActionMenuProps) => {
   const visibleGroups = groups.filter((group) => group.length > 0)
   if (visibleGroups.length === 0) return null
 
@@ -42,6 +44,7 @@ export const ActionMenu = ({ trigger, groups, align = 'end' }: ActionMenuProps) 
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           align={align}
+          side={side}
           sideOffset={4}
           collisionPadding={8}
           className="z-50 w-56 rounded-lg border border-neutral-200 bg-white p-1 shadow-lg"

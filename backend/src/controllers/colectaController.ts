@@ -23,10 +23,21 @@ import { exigirReversoDelDia } from '../utils/reversoDelDia';
 import { normalizarCedula } from '../utils/cedula';
 import { distribuirAbono } from '../utils/amortizacion';
 import { resolverTasa } from '../services/tasaCambioService';
+import { tramosPorAno } from '../utils/archivoFuneraria';
 import {
+  MEDIOS_CONCILIACION,
+  desgloseDeColectas,
+  ingresosAbiertos,
+  monedaDelMedio,
+  totalizarFisico,
+} from '../services/conciliacionCajaService';
+import {
+  diferenciaSemanas,
   esAnterior,
   formatearPeriodo,
+  normalizarPeriodo,
   semanaActual,
+  semanasEnAno,
   type Periodo,
 } from '../utils/calendarioSemanal';
 import {
@@ -39,13 +50,15 @@ import {
   armarPaquete,
   resumirServicio,
   semanasParaPonerseAlDia,
+  semanasMinimasSocioNuevo,
   tarifaDeAcuerdo,
   validarIntegridadDelPaquete,
   type AcuerdoCobrable,
 } from '../services/cobroSemanalService';
 import { obtenerTarifas, tipoCuentaAhorroObligatorio } from '../services/tarifasService';
 import { registrarAuditoria } from '../services/auditoriaService';
-import { bloquearSocio } from '../utils/bloqueos';
+import { bloquearSocio, bloquearSocios } from '../utils/bloqueos';
+import { aplicarPagoDeSocio, montoBsDePrevia, previaPagoMasivo } from '../services/pagoMasivoFeriaService';
 import { etiquetaFeria } from '../services/trabajadoresService';
 import {
   ajustarGarantias,
@@ -53,7 +66,7 @@ import {
 } from '../services/abonosPrestamoService';
 import { ponerInteresAlDia, saldosAlDia } from '../services/interesPrestamoService';
 import { idsSociosPorTexto } from '../services/busquedaSociosService';
-import { hoyDia, textoDia } from '../utils/fechaDia';
+import { fechaDia, hoyDia, textoDia } from '../utils/fechaDia';
 import { nombreEnMayusculas } from '../utils/reportes';
 import {
   correoConfigurado,
@@ -186,10 +199,13 @@ const cerrarCajaSchema = z.object({
 /**
  * Tasa vigente para cobrar, más la semana de colecta si hay una activa.
  *
+ * Manda la tasa del día de Parámetros (la que se sincroniza con el BCV). La
+ * cooperativa lo pidió el 15/12: la semana de colecta heredaba la tasa de la
+ * semana anterior y Colecta seguía cobrando a 820,10 con el dólar en 939,32.
+ * La tasa propia de la semana sólo se usa si el parámetro no existe.
+ *
  * La semana NO es un requisito: en el sistema viejo la pantalla de Colecta
- * Global trae la tasa y lleva la semana como un campo del formulario. La tasa
- * la resuelve el servicio central, que tiene su propia cadena de respaldo y
- * nunca deja al sistema sin valor.
+ * Global trae la tasa y lleva la semana como un campo del formulario.
  */
 async function obtenerTasaActual(): Promise<{ tasa: number; semanaId: number | null; origen: string }> {
   const semana = await prisma.semanaColecta.findFirst({
@@ -197,18 +213,16 @@ async function obtenerTasaActual(): Promise<{ tasa: number; semanaId: number | n
     orderBy: { created_at: 'desc' },
   });
 
-  // Si la semana trae su propia tasa, manda: es la que acordó la cooperativa
-  // para ese período y puede diferir a propósito de la del BCV.
-  if (semana && Number(semana.tasa_usd_bs) > 0) {
-    return {
-      tasa: Number(semana.tasa_usd_bs),
-      semanaId: semana.id,
-      origen: `semana ${semana.semana}/${semana.ano}`,
-    };
+  const resuelta = await resolverTasa();
+  if (resuelta.origen === 'parametro' || !semana || !(Number(semana.tasa_usd_bs) > 0)) {
+    return { tasa: resuelta.tasa, semanaId: semana?.id ?? null, origen: resuelta.origen };
   }
 
-  const resuelta = await resolverTasa();
-  return { tasa: resuelta.tasa, semanaId: semana?.id ?? null, origen: resuelta.origen };
+  return {
+    tasa: Number(semana.tasa_usd_bs),
+    semanaId: semana.id,
+    origen: `semana ${semana.semana}/${semana.ano}`,
+  };
 }
 
 const redondear = (valor: number): number => Math.round(valor * 100) / 100;
@@ -489,6 +503,18 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
     });
     const vecesSuspendido = new Map(suspensiones.map((f) => [f.socio_id, f._count._all]));
 
+    // Socios con algún cobro de semanas ya registrado (uno de sólo ahorro
+    // adicional no cuenta): los que no tienen ninguno y se inscribieron hace
+    // poco siguen la regla del socio nuevo (15/12)
+    const conCobros = new Set(
+      (
+        await prisma.colecta.groupBy({
+          by: ['socio_id'],
+          where: { socio_id: { in: socios.map((s) => s.id) }, reversada: false, semanas_cobradas: { gt: 0 } },
+        })
+      ).map((f) => f.socio_id)
+    );
+
     // Cuántos movimientos lleva hoy cada socio, sin los reversados
     const inicioHoy = new Date();
     inicioHoy.setHours(0, 0, 0, 0);
@@ -694,6 +720,13 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
 
       // Semanas sugeridas: las que hacen falta para dejar TODO al día
       const pendientes = semanasParaPonerseAlDia(acuerdos);
+      // Socio nuevo: la semana en curso y al menos una más (15/12)
+      const semanasMinimas = semanasMinimasSocioNuevo({
+        fechaInscripcion: socio.fecha_inscripcion,
+        tieneCobros: conCobros.has(socio.id),
+        pendientes,
+        actual,
+      });
 
       // Los tres indicadores que el sistema actual pone junto al campo de
       // semanas: hasta que semana esta cubierto, cuanto debe y si esta
@@ -711,7 +744,7 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
 
       // Paquete de una semana, para que la pantalla muestre el desglose al abrir
       const paqueteSugerido = armarPaquete({
-        semanas: Math.max(pendientes, 1),
+        semanas: Math.max(pendientes, semanasMinimas, 1),
         acuerdos,
         tarifas,
         tasa,
@@ -750,7 +783,10 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
         cuenta_ahorro_obligatorio_id: cuentaAhorro?.referencia_id ?? null,
         servicios,
         prestamos,
-        semanas_para_ponerse_al_dia: pendientes,
+        // Con la regla del socio nuevo, lo sugerido es su mínimo
+        semanas_para_ponerse_al_dia: Math.max(pendientes, semanasMinimas),
+        socio_nuevo: semanasMinimas > 0,
+        semanas_minimas: semanasMinimas,
         paquete_sugerido: paqueteSugerido,
 
         // Cabecera del cobro
@@ -1010,6 +1046,23 @@ export const registrarColecta = async (req: Request, res: Response): Promise<voi
       throw new BadRequestError(
         'Con 0 semanas a cobrar solo se registra ahorro adicional: indique las semanas para cobrar los servicios'
       );
+    }
+
+    // Socio nuevo (15/12): su primer cobro lleva la semana en curso y al menos
+    // una más. Con 0 semanas (sólo ahorro adicional) no se cobra nada de
+    // servicios y no aplica.
+    if (datos.semanas > 0) {
+      const minimas = semanasMinimasSocioNuevo({
+        fechaInscripcion: socio.fecha_inscripcion,
+        tieneCobros: (await prisma.colecta.count({ where: { socio_id: socio.id, reversada: false, semanas_cobradas: { gt: 0 } } })) > 0,
+        pendientes: semanasParaPonerseAlDia(acuerdosDelSocio),
+        actual,
+      });
+      if (datos.semanas < minimas) {
+        throw new BadRequestError(
+          `Socio nuevo: se cobra la semana en curso y al menos una semana más (mínimo ${minimas} semanas).`
+        );
+      }
     }
 
     const problemas = validarIntegridadDelPaquete({
@@ -1557,6 +1610,7 @@ async function calcularTotalesPendientes(usuarioId: number) {
     desde,
     hasta,
     cantidad_transacciones: colectas.length,
+    colecta_ids: colectas.map((c) => c.id),
     totales: {
       ahorro_usd: redondear(totales.ahorro_usd),
       funeraria_usd: redondear(totales.funeraria_usd),
@@ -1578,7 +1632,7 @@ async function calcularTotalesPendientes(usuarioId: number) {
  */
 export const previoCierreCaja = async (req: Request, res: Response): Promise<void> => {
   try {
-    const resumen = await calcularTotalesPendientes(req.user!.userId);
+    const { colecta_ids: _ids, ...resumen } = await calcularTotalesPendientes(req.user!.userId);
     res.json({ success: true, data: resumen });
   } catch (error) {
     responderError(res, error, 'Error al calcular el cierre');
@@ -1603,32 +1657,168 @@ export const cerrarCaja = async (req: Request, res: Response): Promise<void> => 
       throw new ConflictError('No hay colectas pendientes de cierre');
     }
 
-    const cierre = await prisma.cierreCaja.create({
-      data: {
-        usuario_id: req.user!.userId,
-        caja_id: req.user!.cajaId ?? null,
-        fecha_inicio_operacion: resumen.desde,
-        fecha_fin_operacion: resumen.hasta,
-        total_ahorro_usd: resumen.totales.ahorro_usd,
-        total_funeraria_usd: resumen.totales.funeraria_usd,
-        total_salud_usd: resumen.totales.salud_usd,
-        total_prestamos_usd: resumen.totales.prestamos_usd,
-        total_general_usd: resumen.totales.total_usd,
-        total_ahorro_bs: resumen.totales.ahorro_bs,
-        total_funeraria_bs: resumen.totales.funeraria_bs,
-        total_salud_bs: resumen.totales.salud_bs,
-        total_prestamos_bs: resumen.totales.prestamos_bs,
-        total_general_bs: resumen.totales.total_bs,
-        cantidad_transacciones: resumen.cantidad_transacciones,
-        observaciones: validacion.data.observaciones ?? null,
-      },
-      include: { usuario: { select: { username: true, nombre_completo: true } } },
+    // Lo contado en físico (conciliación, 15/12) queda unido a este cierre
+    const { tasa } = await obtenerTasaActual();
+    const ingresos = await ingresosAbiertos(prisma, req.user!.userId);
+    const fisico = ingresos.length > 0 ? totalizarFisico(ingresos, tasa) : null;
+
+    const cierre = await prisma.$transaction(async (tx) => {
+      const creado = await tx.cierreCaja.create({
+        data: {
+          total_fisico_bs: fisico?.total_bs ?? null,
+          diferencia_bs: fisico ? redondear(fisico.total_bs - resumen.totales.total_bs) : null,
+          tasa_conciliacion: fisico ? tasa : null,
+          usuario_id: req.user!.userId,
+          caja_id: req.user!.cajaId ?? null,
+          fecha_inicio_operacion: resumen.desde,
+          fecha_fin_operacion: resumen.hasta,
+          total_ahorro_usd: resumen.totales.ahorro_usd,
+          total_funeraria_usd: resumen.totales.funeraria_usd,
+          total_salud_usd: resumen.totales.salud_usd,
+          total_prestamos_usd: resumen.totales.prestamos_usd,
+          total_general_usd: resumen.totales.total_usd,
+          total_ahorro_bs: resumen.totales.ahorro_bs,
+          total_funeraria_bs: resumen.totales.funeraria_bs,
+          total_salud_bs: resumen.totales.salud_bs,
+          total_prestamos_bs: resumen.totales.prestamos_bs,
+          total_general_bs: resumen.totales.total_bs,
+          cantidad_transacciones: resumen.cantidad_transacciones,
+          observaciones: validacion.data.observaciones ?? null,
+        },
+        include: { usuario: { select: { username: true, nombre_completo: true } } },
+      });
+      if (ingresos.length > 0) {
+        await tx.ingresoConciliacion.updateMany({
+          where: { id: { in: ingresos.map((i) => i.id) }, cierre_id: null },
+          data: { cierre_id: creado.id },
+        });
+      }
+      return creado;
     });
 
     logger.info(`Cierre de caja ${cierre.id}: ${cierre.total_general_usd} USD en ${cierre.cantidad_transacciones} transacciones`);
     res.status(201).json({ success: true, data: cierre });
   } catch (error) {
     responderError(res, error, 'Error al cerrar la caja');
+  }
+};
+
+// ============================================
+// CONCILIACIÓN DE CAJA (15/12)
+// ============================================
+
+const ingresoConciliacionSchema = z.object({
+  medio: z.enum(MEDIOS_CONCILIACION),
+  /** Sólo cuenta para "otro": los demás medios traen su moneda */
+  moneda: z.enum(['BS', 'USD']).optional().nullable(),
+  monto: z.number().positive('El monto debe ser mayor que cero').max(100_000_000_000),
+  referencia: z.string().trim().max(100).optional().nullable(),
+  justificacion: z.string().trim().max(1000).optional().nullable(),
+});
+
+/**
+ * GET /api/colecta/conciliacion
+ *
+ * Lo cobrado desde el último cierre, por tipo, contra lo que el cajero anotó
+ * en físico. Es lo mismo que va a cerrar el cierre de caja.
+ */
+export const obtenerConciliacion = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const usuarioId = req.user!.userId;
+    const [resumen, { tasa }, ingresos, usuario] = await Promise.all([
+      calcularTotalesPendientes(usuarioId),
+      obtenerTasaActual(),
+      ingresosAbiertos(prisma, usuarioId),
+      prisma.usuario.findUnique({ where: { id: usuarioId }, select: { username: true, nombre_completo: true } }),
+    ]);
+    const sistema = await desgloseDeColectas(prisma, resumen.colecta_ids);
+    const fisico = totalizarFisico(ingresos, tasa);
+
+    res.json({
+      success: true,
+      data: {
+        desde: resumen.desde,
+        hasta: resumen.hasta,
+        cajero: usuario?.nombre_completo || usuario?.username || '',
+        tasa,
+        cantidad_transacciones: resumen.cantidad_transacciones,
+        sistema,
+        total_sistema_usd: resumen.totales.total_usd,
+        total_sistema_bs: resumen.totales.total_bs,
+        ingresos: ingresos.map((i) => ({ ...i, monto: Number(i.monto) })),
+        fisico_por_medio: fisico.por_medio,
+        total_fisico_bs: fisico.total_bs,
+        // Positivo: sobra en caja; negativo: falta
+        diferencia_bs: redondear(fisico.total_bs - resumen.totales.total_bs),
+      },
+    });
+  } catch (error) {
+    responderError(res, error, 'Error al preparar la conciliación');
+  }
+};
+
+/** El renglón tiene que ser del cajero y de una caja todavía abierta */
+async function ingresoEditable(req: Request) {
+  const id = parseInt(String(req.params.id), 10);
+  if (isNaN(id)) throw new BadRequestError('ID inválido');
+  const ingreso = await prisma.ingresoConciliacion.findUnique({ where: { id } });
+  if (!ingreso || ingreso.usuario_id !== req.user!.userId) throw new NotFoundError('Renglón no encontrado');
+  if (ingreso.cierre_id !== null) throw new ConflictError('Ese renglón ya quedó en un cierre de caja y no se modifica');
+  return ingreso;
+}
+
+/** POST /api/colecta/conciliacion/ingresos */
+export const crearIngresoConciliacion = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const v = ingresoConciliacionSchema.safeParse(req.body);
+    if (!v.success) throw new BadRequestError(v.error.errors[0]?.message ?? 'Datos inválidos');
+    const ingreso = await prisma.ingresoConciliacion.create({
+      data: {
+        usuario_id: req.user!.userId,
+        caja_id: req.user!.cajaId ?? null,
+        medio: v.data.medio,
+        moneda: monedaDelMedio(v.data.medio, v.data.moneda),
+        monto: redondear(v.data.monto),
+        referencia: v.data.referencia || null,
+        justificacion: v.data.justificacion || null,
+      },
+    });
+    res.status(201).json({ success: true, data: { ...ingreso, monto: Number(ingreso.monto) } });
+  } catch (error) {
+    responderError(res, error, 'Error al guardar el renglón');
+  }
+};
+
+/** PUT /api/colecta/conciliacion/ingresos/:id */
+export const actualizarIngresoConciliacion = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const previo = await ingresoEditable(req);
+    const v = ingresoConciliacionSchema.safeParse(req.body);
+    if (!v.success) throw new BadRequestError(v.error.errors[0]?.message ?? 'Datos inválidos');
+    const ingreso = await prisma.ingresoConciliacion.update({
+      where: { id: previo.id },
+      data: {
+        medio: v.data.medio,
+        moneda: monedaDelMedio(v.data.medio, v.data.moneda),
+        monto: redondear(v.data.monto),
+        referencia: v.data.referencia || null,
+        justificacion: v.data.justificacion || null,
+      },
+    });
+    res.json({ success: true, data: { ...ingreso, monto: Number(ingreso.monto) } });
+  } catch (error) {
+    responderError(res, error, 'Error al modificar el renglón');
+  }
+};
+
+/** DELETE /api/colecta/conciliacion/ingresos/:id */
+export const eliminarIngresoConciliacion = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const previo = await ingresoEditable(req);
+    await prisma.ingresoConciliacion.delete({ where: { id: previo.id } });
+    res.json({ success: true, data: { id: previo.id } });
+  } catch (error) {
+    responderError(res, error, 'Error al quitar el renglón');
   }
 };
 
@@ -2693,20 +2883,27 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
  * Requisito 10: el archivo con los pagos de funeraria que el personal envía
  * por correo a la entidad externa para que actualice su sistema.
  *
- * El formato se tomó del sistema actual (`rep_colecta_txt.php`), que produce
- * una sola línea con los registros separados por `;`, cada campo entre comillas
- * simples y separado por comas:
+ * El formato se tomó del sistema actual (`rep_colecta_txt.php`), comparado
+ * byte a byte con su archivo del 09/12/2026: un registro por línea, cada campo
+ * entre comillas simples, separados por coma, y el registro cerrado con `;`:
  *
  *   'socio','acuerdo','nombre','semana','monto','monto';
  *
  * Detalles que importan porque el receptor los espera así:
  *
+ *   - Las líneas se separan con un retorno de carro solo (`\r`), como el
+ *     sistema actual. El Bloc de notas de Windows las muestra una por renglón.
  *   - El número de acuerdo va en 8 caracteres, rellenado con espacios a la
  *     derecha ('13124-0 ').
- *   - El nombre va con los apellidos primero y SIN coma, porque la coma es el
- *     separador de campos.
- *   - La semana es el año/semana hasta el que quedó cubierto el acuerdo.
+ *   - El nombre va en mayúsculas, apellidos primero y SIN coma, porque la coma
+ *     es el separador de campos.
+ *   - La semana es la semana hasta la que quedó cubierto el acuerdo, en dos
+ *     dígitos ('07'), sin el año.
+ *   - Un pago que cruza de año va en DOS líneas: la del año que cierra, hasta su
+ *     última semana, y la del año nuevo, cada una con el monto de sus semanas
+ *     (3 semanas a 702,26 = '52','2106.78' y 7 más = '07','4915.82').
  *   - El monto va en bolívares y se repite en los dos últimos campos.
+ *   - El archivo va en UTF-8: el del sistema actual trae la Ñ así.
  *
  * Se descarga; no se envía por correo. El cliente no pidió envío automático.
  */
@@ -2745,6 +2942,7 @@ export const exportarFuneraria = async (req: Request, res: Response): Promise<vo
       acuerdo: string;
       nombre: string;
       semana: number | null;
+      ano: number | null;
       monto_bs: number;
     }[] = [];
 
@@ -2755,35 +2953,38 @@ export const exportarFuneraria = async (req: Request, res: Response): Promise<vo
 
         const numeroAcuerdo = numeroPorAcuerdo.get(d.referencia_id) ?? '';
         // Apellidos primero y sin coma: la coma separa campos
-        const nombre = limpiar(`${colecta.socio.apellido} ${colecta.socio.nombre}`);
-        const montoBs = Number(d.monto_bs).toFixed(2);
-        const semana = d.cobertura_semana_despues;
+        const nombre = limpiar(`${colecta.socio.apellido} ${colecta.socio.nombre}`).toUpperCase();
 
-        registros.push(
-          [
-            colecta.socio.codigo_socio,
-            // 8 caracteres, rellenado con espacios a la derecha
-            numeroAcuerdo.padEnd(8, ' ').slice(0, 8),
+        for (const tramo of tramosPorAno(d)) {
+          const montoBs = tramo.monto_bs.toFixed(2);
+          registros.push(
+            [
+              colecta.socio.codigo_socio,
+              // 8 caracteres, rellenado con espacios a la derecha
+              numeroAcuerdo.padEnd(8, ' ').slice(0, 8),
+              nombre,
+              tramo.semana !== null ? String(tramo.semana).padStart(2, '0') : '',
+              montoBs,
+              montoBs,
+            ]
+              .map((campo) => `'${campo}'`)
+              .join(',')
+          );
+
+          filas.push({
+            socio: colecta.socio.codigo_socio,
+            acuerdo: numeroAcuerdo,
             nombre,
-            semana !== null ? String(semana) : '',
-            montoBs,
-            montoBs,
-          ]
-            .map((campo) => `'${campo}'`)
-            .join(',')
-        );
-
-        filas.push({
-          socio: colecta.socio.codigo_socio,
-          acuerdo: numeroAcuerdo,
-          nombre,
-          semana,
-          monto_bs: Number(d.monto_bs),
-        });
+            semana: tramo.semana,
+            ano: tramo.ano,
+            monto_bs: tramo.monto_bs,
+          });
+        }
       }
     }
 
-    const contenido = registros.map((r) => `${r};`).join('');
+    // Un registro por línea, separadas con `\r` como el sistema actual
+    const contenido = registros.map((r) => `${r};\r`).join('');
 
     // `formato=json` devuelve las filas para poder previsualizarlas en pantalla
     // antes de descargar; el personal quiere ver qué va a enviar.
@@ -2796,7 +2997,8 @@ export const exportarFuneraria = async (req: Request, res: Response): Promise<vo
           filas,
           cantidad: filas.length,
           total_bs: redondear(filas.reduce((a, f) => a + f.monto_bs, 0)),
-          vista_previa: contenido.slice(0, 500),
+          // Con saltos de línea normales para que la pantalla los muestre
+          vista_previa: contenido.replace(/\r/g, '\n').slice(0, 500),
         },
       });
       return;
@@ -2806,11 +3008,10 @@ export const exportarFuneraria = async (req: Request, res: Response): Promise<vo
       .toISOString()
       .slice(0, 10)}.txt`;
 
-    // latin1 como el sistema actual: los nombres llevan tildes y Ñ, y el
-    // receptor no lee UTF-8. (Pendiente de confirmar con la funeraria.)
-    res.setHeader('Content-Type', 'text/plain; charset=ISO-8859-1');
+    // UTF-8, como el archivo que genera hoy el sistema actual (la Ñ va en dos bytes)
+    res.setHeader('Content-Type', 'text/plain; charset=UTF-8');
     res.setHeader('Content-Disposition', `attachment; filename="${nombreArchivo}"`);
-    res.send(Buffer.from(contenido, 'latin1'));
+    res.send(Buffer.from(contenido, 'utf8'));
   } catch (error) {
     responderError(res, error, 'Error al generar el archivo para la funeraria');
   }
@@ -2898,5 +3099,226 @@ export const asientoContable = async (req: Request, res: Response): Promise<void
     });
   } catch (error) {
     responderError(res, error, 'Error al generar el asiento contable');
+  }
+};
+
+// ============================================
+// PAGO MASIVO DE SALUD DE UNA FERIA (15/12)
+// ============================================
+//
+// "Gen. Pago Ferias" del sistema viejo: la feria descuenta la salud a sus
+// socios trabajadores y la paga junta. Se elige la ubicación y hasta qué
+// semana/año se paga; cada socio con salud activa o suspendida queda con su
+// propia colecta (agrupadas por el encabezado del pago masivo).
+
+const periodoMasivoSchema = z.object({
+  ubicacion_id: z.coerce.number().int().positive('Seleccione la ubicación'),
+  ano: z.coerce.number().int().min(2000).max(2100),
+  semana: z.coerce.number().int().min(1).max(53),
+});
+
+const registrarPagoMasivoSchema = periodoMasivoSchema.extend({
+  fecha_pago: z.string().min(1, 'Indique la fecha del pago'),
+  documento: z.string().trim().min(1, 'Indique el documento o referencia').max(50),
+  monto_recibido_bs: z.number().nonnegative().max(100_000_000_000),
+  observaciones: z.string().trim().max(1000).optional().nullable(),
+  /** Lo que vio el cajero: si cambió mientras confirmaba, se le avisa */
+  esperado: z.object({ socios: z.number().int(), monto_usd: z.number() }),
+  aceptar_diferencia: z.boolean().optional(),
+});
+
+const LIMITE_ADELANTO_MASIVO = 60; // semanas por delante de la actual
+
+function validarHastaMasivo(hasta: Periodo, actual: Periodo): void {
+  if (hasta.semana > semanasEnAno(hasta.ano)) {
+    throw new BadRequestError(`El año ${hasta.ano} tiene ${semanasEnAno(hasta.ano)} semanas`);
+  }
+  if (diferenciaSemanas(actual, hasta) > LIMITE_ADELANTO_MASIVO) {
+    throw new BadRequestError(`No se puede pagar más de ${LIMITE_ADELANTO_MASIVO} semanas por adelantado`);
+  }
+}
+
+/** GET /api/colecta/masivo-feria/previo?ubicacion_id=&ano=&semana= */
+export const previoPagoMasivoFeria = async (req: Request, res: Response): Promise<void> => {
+  try {
+    // Sin semana/año: hasta la semana en curso
+    const actual = semanaActual();
+    const v = periodoMasivoSchema.safeParse({ ano: actual.ano, semana: actual.semana, ...req.query });
+    if (!v.success) throw new BadRequestError(v.error.errors[0]?.message ?? 'Datos inválidos');
+    const hasta = { ano: v.data.ano, semana: v.data.semana };
+    validarHastaMasivo(hasta, actual);
+
+    const ubicacion = await prisma.ubicacion.findUnique({ where: { id: v.data.ubicacion_id } });
+    if (!ubicacion) throw new NotFoundError('Ubicación no encontrada');
+    const [{ tasa }, tarifas] = await Promise.all([obtenerTasaActual(), obtenerTarifas()]);
+    const previa = await previaPagoMasivo(prisma, { ubicacionId: ubicacion.id, hasta, tarifas, actual });
+
+    res.json({
+      success: true,
+      data: {
+        ...previa,
+        ubicacion: { id: ubicacion.id, codigo: ubicacion.codigo, nombre: ubicacion.nombre },
+        semana_actual: actual,
+        semana_actual_texto: formatearPeriodo(actual),
+        tasa,
+        monto_bs: montoBsDePrevia(previa, tasa),
+      },
+    });
+  } catch (error) {
+    responderError(res, error, 'Error al calcular el pago masivo');
+  }
+};
+
+/** POST /api/colecta/masivo-feria */
+export const registrarPagoMasivoFeria = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const v = registrarPagoMasivoSchema.safeParse(req.body);
+    if (!v.success) throw new BadRequestError(v.error.errors[0]?.message ?? 'Datos inválidos');
+    const d = v.data;
+    const actual = semanaActual();
+    const hasta = normalizarPeriodo({ ano: d.ano, semana: d.semana });
+    validarHastaMasivo(hasta, actual);
+    const fechaPago = fechaDia(d.fecha_pago, 'La fecha del pago');
+    if (fechaPago > hoyDia()) throw new BadRequestError('La fecha del pago no puede ser posterior a hoy');
+
+    const ubicacion = await prisma.ubicacion.findUnique({ where: { id: d.ubicacion_id } });
+    if (!ubicacion) throw new NotFoundError('Ubicación no encontrada');
+    const [{ tasa, semanaId }, tarifas] = await Promise.all([obtenerTasaActual(), obtenerTarifas()]);
+    const concepto = `Pago masivo ${ubicacion.codigo} ${ubicacion.nombre} hasta ${formatearPeriodo(hasta)} · Doc. ${d.documento}`;
+
+    const resultado = await prisma.$transaction(
+      async (tx) => {
+        // Se calcula con la lista de socios del momento y luego se bloquean
+        // todos; con los candados puestos se recalcula: lo que se escribe es
+        // lo que había ya bloqueado
+        const inicial = await previaPagoMasivo(tx, { ubicacionId: ubicacion.id, hasta, tarifas, actual });
+        await bloquearSocios(tx, inicial.socios.map((s) => s.socio_id));
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtext('calendario_colecta'))`;
+        const previa = await previaPagoMasivo(tx, { ubicacionId: ubicacion.id, hasta, tarifas, actual });
+
+        const aPagar = previa.socios.filter((s) => s.semanas > 0);
+        if (aPagar.length === 0) {
+          throw new ConflictError(
+            `Ningún socio de ${ubicacion.nombre} debe salud hasta la semana ${formatearPeriodo(hasta)}`
+          );
+        }
+        const { socios, monto_usd: esperadoUsd } = previa.resumen;
+        if (d.esperado.socios !== socios || Math.abs(d.esperado.monto_usd - esperadoUsd) > 0.009) {
+          throw new ConflictError(
+            `El pago cambió mientras se confirmaba: ahora son ${socios} socio(s) por $${esperadoUsd}. ` +
+              'Revise el detalle y confirme de nuevo.'
+          );
+        }
+
+        const esperadoBs = montoBsDePrevia(previa, tasa);
+        const diferencia = redondear(d.monto_recibido_bs - esperadoBs);
+        if (Math.abs(diferencia) > 0.009 && !d.aceptar_diferencia) {
+          throw new ConflictError(
+            `El monto recibido (Bs ${d.monto_recibido_bs}) difiere del calculado (Bs ${esperadoBs}) en Bs ${diferencia}. ` +
+              'Confirme la diferencia para registrarlo.'
+          );
+        }
+
+        const pago = await tx.pagoMasivoFeria.create({
+          data: {
+            ubicacion_id: ubicacion.id,
+            ano: hasta.ano,
+            semana: hasta.semana,
+            fecha_pago: fechaPago,
+            documento: d.documento,
+            monto_recibido_bs: d.monto_recibido_bs,
+            monto_calculado_usd: esperadoUsd,
+            monto_calculado_bs: esperadoBs,
+            tasa_cambio: tasa,
+            cantidad_socios: socios,
+            cantidad_acuerdos: previa.resumen.acuerdos,
+            cantidad_semanas: previa.resumen.semanas,
+            observaciones: d.observaciones || null,
+            usuario_id: req.user!.userId,
+            caja_id: req.user!.cajaId ?? null,
+          },
+        });
+
+        for (const socio of aPagar) {
+          await aplicarPagoDeSocio(tx, {
+            socio,
+            pagoMasivoId: pago.id,
+            ubicacionId: ubicacion.id,
+            usuarioId: req.user!.userId,
+            cajaId: req.user!.cajaId ?? null,
+            tasa,
+            semanaColectaId: semanaId,
+            tarifas,
+            documento: d.documento,
+            concepto,
+            actual,
+          });
+        }
+
+        await registrarAuditoria(tx, {
+          req,
+          accion: 'PAGO_MASIVO_FERIA',
+          modulo: 'colecta',
+          registro_id: pago.id,
+          despues: {
+            ubicacion: ubicacion.codigo,
+            hasta: formatearPeriodo(hasta),
+            socios,
+            monto_usd: esperadoUsd,
+            monto_recibido_bs: d.monto_recibido_bs,
+            diferencia_bs: diferencia,
+          },
+        });
+
+        return { id: pago.id, socios, monto_usd: esperadoUsd, monto_bs: esperadoBs, diferencia_bs: diferencia };
+      },
+      { timeout: 120_000, maxWait: 20_000 }
+    );
+
+    res.status(201).json({ success: true, data: resultado });
+  } catch (error) {
+    responderError(res, error, 'Error al registrar el pago masivo');
+  }
+};
+
+/** GET /api/colecta/masivo-feria?ubicacion_id= — últimos pagos masivos */
+export const listarPagosMasivosFeria = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const ubicacionId = req.query.ubicacion_id ? parseInt(String(req.query.ubicacion_id), 10) : undefined;
+    const pagos = await prisma.pagoMasivoFeria.findMany({
+      where: ubicacionId ? { ubicacion_id: ubicacionId } : {},
+      orderBy: { created_at: 'desc' },
+      take: 100,
+      include: { colectas: { select: { reversada: true } } },
+    });
+    const [ubicaciones, usuarios] = await Promise.all([
+      prisma.ubicacion.findMany({
+        where: { id: { in: [...new Set(pagos.map((p) => p.ubicacion_id))] } },
+        select: { id: true, codigo: true, nombre: true },
+      }),
+      prisma.usuario.findMany({
+        where: { id: { in: [...new Set(pagos.map((p) => p.usuario_id))] } },
+        select: { id: true, username: true, nombre_completo: true },
+      }),
+    ]);
+    res.json({
+      success: true,
+      data: pagos.map(({ colectas, ...p }) => {
+        const u = ubicaciones.find((x) => x.id === p.ubicacion_id);
+        const us = usuarios.find((x) => x.id === p.usuario_id);
+        return {
+          ...p,
+          monto_recibido_bs: Number(p.monto_recibido_bs),
+          monto_calculado_usd: Number(p.monto_calculado_usd),
+          monto_calculado_bs: Number(p.monto_calculado_bs),
+          tasa_cambio: Number(p.tasa_cambio),
+          ubicacion: u ? `${u.codigo} ${u.nombre}` : String(p.ubicacion_id),
+          usuario: us?.nombre_completo || us?.username || '',
+          colectas_reversadas: colectas.filter((c) => c.reversada).length,
+        };
+      }),
+    });
+  } catch (error) {
+    responderError(res, error, 'Error al listar los pagos masivos');
   }
 };

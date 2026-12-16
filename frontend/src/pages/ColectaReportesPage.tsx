@@ -1095,9 +1095,9 @@ export default function ColectaReportesPage() {
               </div>
             )}
 
-            <p className="mt-3 text-xs text-amber-800">
-              Pendiente de confirmar con la funeraria: la codificacion del archivo. Se genera en
-              latin1, como el sistema actual.
+            <p className="mt-3 text-xs text-neutral-500">
+              Mismo formato que la Colecta TXT del sistema actual: un pago por línea y, si el pago
+              cruza de año, una línea por cada año.
             </p>
           </Card>
 
@@ -1140,7 +1140,7 @@ export default function ColectaReportesPage() {
                         </td>
                         <td className="px-4 py-2.5 text-sm text-neutral-900">{f.nombre}</td>
                         <td className="whitespace-nowrap px-4 py-2.5 text-center text-sm tabular-nums text-neutral-700">
-                          {f.semana ?? '—'}
+                          {f.semana != null ? `${String(f.semana).padStart(2, '0')}${f.ano ? `/${f.ano}` : ''}` : '—'}
                         </td>
                         <td className="whitespace-nowrap px-4 py-2.5 text-right text-sm font-medium tabular-nums text-neutral-900">
                           {money(f.monto_bs)}

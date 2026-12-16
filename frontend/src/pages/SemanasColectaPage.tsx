@@ -259,7 +259,7 @@ export const SemanasColectaPage = () => {
         <div>
           <h1 className="text-3xl font-semibold text-neutral-900">Semanas de Colecta</h1>
           <p className="mt-1 text-sm text-neutral-600">
-            Tasa semanal USD/Bs y metas por servicio. La colecta toma la tasa de la semana activa.
+            Metas por servicio de cada semana. Colecta cobra con la tasa del día de Parámetros; la tasa de la semana queda solo como referencia.
           </p>
         </div>
         <div className="flex flex-wrap gap-3">

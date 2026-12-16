@@ -20,7 +20,13 @@
 
 import { aplicarPago, calcularSituacion, type SituacionServicio } from './coberturaService';
 import type { TarifasColecta } from './tarifasService';
-import { type Periodo, formatearPeriodo, rangoDeSemana } from '../utils/calendarioSemanal';
+import {
+  type Periodo,
+  diferenciaSemanas,
+  formatearPeriodo,
+  rangoDeSemana,
+  semanaDeFecha,
+} from '../utils/calendarioSemanal';
 
 /** Redondeo a céntimos, el mismo criterio en todo el módulo de colecta. */
 export const redondear = (valor: number): number => Math.round(valor * 100) / 100;
@@ -98,6 +104,38 @@ export function tarifaDeAcuerdo(acuerdo: AcuerdoCobrable, tarifas: TarifasColect
  */
 export function semanasParaPonerseAlDia(acuerdos: AcuerdoCobrable[]): number {
   return Math.max(0, ...acuerdos.map((a) => a.situacion.semanas_pendientes));
+}
+
+/**
+ * Semanas que la cooperativa da por "nuevo" a un socio inscrito: dentro de este
+ * margen, y sin ningún cobro todavía, su primer cobro sigue la regla del socio
+ * nuevo. El margen deja fuera a los socios migrados del sistema viejo, que
+ * tampoco tienen cobros en este sistema pero no son nuevos.
+ */
+export const SEMANAS_SOCIO_NUEVO = 8;
+
+/**
+ * Mínimo de semanas del primer cobro de un socio nuevo, o 0 si no aplica.
+ *
+ * Regla de la cooperativa (15/12): la semana va de lunes a domingo, y al socio
+ * NUEVO se le cobra la semana en curso, aunque haya abierto el expediente un
+ * viernes, más al menos una semana adicional. Si ya debe más de la semana en
+ * curso, se suma una a lo que debe.
+ */
+export function semanasMinimasSocioNuevo(opciones: {
+  fechaInscripcion: Date | null;
+  tieneCobros: boolean;
+  pendientes: number;
+  actual: Periodo;
+}): number {
+  const { fechaInscripcion, tieneCobros, pendientes, actual } = opciones;
+  if (tieneCobros || !fechaInscripcion) return 0;
+  // Es una fecha sin hora (medianoche UTC): se toma el día tal cual, sin zona
+  const inscripcion = semanaDeFecha(
+    new Date(fechaInscripcion.getUTCFullYear(), fechaInscripcion.getUTCMonth(), fechaInscripcion.getUTCDate())
+  );
+  if (diferenciaSemanas(inscripcion, actual) > SEMANAS_SOCIO_NUEVO) return 0;
+  return Math.max(pendientes, 1) + 1;
 }
 
 /**

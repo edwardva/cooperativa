@@ -39,6 +39,8 @@ export interface TipoPrestamo {
   admite_aval_retiro?: boolean
   /** Gastos médicos y medicamentos: al trabajador se le da directo, sin fianza (04/12) */
   trabajador_sin_fianza?: boolean
+  /** Gastos médicos del socio no trabajador: respaldo de sólo un porcentaje (15/12) */
+  respaldo_parcial?: boolean
   estado: boolean
 }
 
@@ -65,6 +67,9 @@ export interface Simulacion {
   /** Sólo respaldan las cuentas en divisas */
   respaldo_divisas?: boolean
   permite_fiadores?: boolean
+  /** Qué parte de lo que debe tiene que quedar respaldada (100 salvo respaldo parcial) */
+  porcentaje_respaldo?: number
+  respaldo_exigido_usd?: number
   monto_usd: number
   cuotas: number
   dias_por_cuota: number
