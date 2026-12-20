@@ -31,6 +31,27 @@ import {
 /** Redondeo a céntimos, el mismo criterio en todo el módulo de colecta. */
 export const redondear = (valor: number): number => Math.round(valor * 100) / 100;
 
+/**
+ * Bolívares de cada renglón en dólares, de forma que SUMEN el total en dólares
+ * por la tasa.
+ *
+ * Redondear cada renglón por su lado inventaba un céntimo: 0,03 + 0,75 + 0,96 a
+ * 939,56 daba 1.634,84 en Colecta y 1.634,83 (1,74 x 939,56) en Parámetros
+ * (17/12). Se redondea el acumulado, así que cada renglón se mueve a lo sumo un
+ * céntimo y el total queda exacto. Lo usan el cálculo previo y el cobro.
+ */
+export function repartirBs(montosUsd: number[], tasa: number): number[] {
+  let acumuladoUsd = 0;
+  let acumuladoBs = 0;
+  return montosUsd.map((usd) => {
+    acumuladoUsd = redondear(acumuladoUsd + usd);
+    const hasta = redondear(acumuladoUsd * tasa);
+    const bs = redondear(hasta - acumuladoBs);
+    acumuladoBs = hasta;
+    return bs;
+  });
+}
+
 export type ServicioColecta = 'ahorro' | 'funeraria' | 'salud';
 
 /** Un acuerdo cobrable, ya resuelto desde la base. */
@@ -261,6 +282,17 @@ export function armarPaquete(opciones: {
 
   const sumar = (servicio: ServicioColecta, campo: 'monto_usd' | 'monto_bs'): number =>
     redondear(renglones.filter((r) => r.servicio === servicio).reduce((a, r) => a + r[campo], 0));
+
+  // Los Bs de todo lo semanal se reparten juntos para que el total no gane ni
+  // pierda un céntimo. El adicional va aparte: son bolívares exactos.
+  const llevaAhorro = renglones[0]?.servicio === 'ahorro';
+  const bs = repartirBs(
+    renglones.map((r, i) => (i === 0 && llevaAhorro && adicionalBs > 0 ? ahorroObligatorio : r.monto_usd)),
+    tasa
+  );
+  renglones.forEach((r, i) => {
+    r.monto_bs = redondear(bs[i]! + (i === 0 && llevaAhorro ? adicionalBs : 0));
+  });
 
   const totalUsd = redondear(renglones.reduce((a, r) => a + r.monto_usd, 0));
 

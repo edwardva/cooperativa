@@ -29,7 +29,7 @@ import { Routes, Route, matchPath, useLocation, useNavigate } from 'react-router
 import type { Location } from 'react-router-dom'
 import { X } from 'lucide-react'
 import { create } from 'zustand'
-import { useAuthStore } from '../../store/authStore'
+import { useAuthStore, usePermissions } from '../../store/authStore'
 
 import DashboardPage from '../../pages/DashboardPage'
 import { ParametrosPage } from '../../pages/ParametrosPage'
@@ -41,7 +41,6 @@ import { TablerosPage } from '../../pages/TablerosPage'
 import { TiposPrestamoPage } from '../../pages/TiposPrestamoPage'
 import { ReportesPage } from '../../pages/ReportesPage'
 import { SemanasColectaPage } from '../../pages/SemanasColectaPage'
-import { ImpresionPage } from '../../pages/ImpresionPage'
 import { SociosPage } from '../../pages/SociosPage'
 import { AhorroPage } from '../../pages/AhorroPage'
 import FunerariaPage from '../../pages/FunerariaPage'
@@ -57,6 +56,7 @@ import TrabajadoresPage from '../../pages/TrabajadoresPage'
 import SaludFeriaPage from '../../pages/SaludFeriaPage'
 import PersonaFichaPage from '../../pages/PersonaFichaPage'
 import AuditoriaPage from '../../pages/AuditoriaPage'
+import ConsultaServiciosPage from '../../pages/ConsultaServiciosPage'
 
 export const MAX_PESTANAS = 8
 
@@ -81,12 +81,12 @@ const PANTALLAS: Pantalla[] = [
   { patron: '/funeraria', titulo: 'Funeraria', Componente: FunerariaPage },
   { patron: '/salud/pago-feria', titulo: 'Salud por Feria', Componente: SaludFeriaPage },
   { patron: '/salud', titulo: 'Salud', Componente: SaludPage },
+  { patron: '/consulta', titulo: 'Consulta', Componente: ConsultaServiciosPage },
   { patron: '/asambleas', titulo: 'Asambleas', Componente: AsambleasPage },
   { patron: '/multas', titulo: 'Multas', Componente: MultasPage },
   { patron: '/fondo', titulo: 'Fondo trabajadores', Componente: FondoPage },
   { patron: '/morosidad', titulo: 'Morosidad', Componente: MorosidadPage },
   { patron: '/reportes', titulo: 'Reportes', Componente: ReportesPage },
-  { patron: '/impresion', titulo: 'Impresión', Componente: ImpresionPage },
   { patron: '/semanas-colecta', titulo: 'Semanas Colecta', Componente: SemanasColectaPage },
   { patron: '/ferias', titulo: 'Sectores y ferias', Componente: FeriasPage },
   { patron: '/tipos-cuenta', titulo: 'Tipos de Cuenta', Componente: TiposCuentaPage },
@@ -261,9 +261,16 @@ export function AreaDeTrabajo() {
   const { pestanas, activa } = usePestanas()
   const usuarioId = useAuthStore((s) => s.user?.id)
   const restaurado = useRef(false)
+  // Todo lleva a /dashboard al entrar; quien no lo tiene (consultor) va a lo suyo
+  const { hasPermission } = usePermissions()
+  const sinDashboard = !hasPermission('dashboard', 'read') && hasPermission('consulta_servicios', 'read')
 
   // Cada cambio de dirección abre o activa su pestaña
   useEffect(() => {
+    if (sinDashboard && location.pathname === '/dashboard') {
+      navigate('/consulta', { replace: true })
+      return
+    }
     const estado = usePestanas.getState()
     let lista = estado.pestanas
 
@@ -304,7 +311,7 @@ export function AreaDeTrabajo() {
     }
     estado.poner(lista, clave)
     guardar(usuarioId, lista)
-  }, [location, navigate, usuarioId])
+  }, [location, navigate, usuarioId, sinDashboard])
 
   const marcarSucia = useMemo(
     () => (clave: string) => {

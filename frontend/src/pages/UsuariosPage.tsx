@@ -7,6 +7,7 @@ import { Modal } from '../components/ui/Modal'
 import { Badge } from '../components/ui/Badge'
 import * as usuariosService from '../services/usuariosService'
 import type { RolResumen, Usuario } from '../services/usuariosService'
+import { BotonImprimirListado } from '../components/print/BotonImprimirListado'
 import { getErrorMessage } from '../services/api'
 import { useAuthStore, usePermissions } from '../store/authStore'
 import { formatearFecha } from '../utils/formatters'
@@ -189,11 +190,31 @@ export const UsuariosPage = () => {
       )}
 
       <Card>
-        <div className="mb-4 max-w-md">
-          <Input
-            placeholder="Buscar por usuario, nombre o rol"
-            value={busqueda}
-            onChange={(e) => setBusqueda(e.target.value)}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="w-full max-w-md">
+            <Input
+              placeholder="Buscar por usuario, nombre o rol"
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+            />
+          </div>
+          <BotonImprimirListado
+            disabled={filtrados.length === 0}
+            preparar={() => ({
+              titulo: 'Listado de usuarios',
+              subtitulo: 'Quién entra al sistema y con qué rol',
+              filtros: busqueda.trim() ? [{ label: 'Búsqueda', value: busqueda.trim() }] : [],
+              resumenes: [{ label: 'Usuarios', value: String(filtrados.length) }],
+              columnas: ['Usuario', 'Nombre', 'Correo', 'Rol', 'Estado', 'Último acceso'],
+              filas: filtrados.map((u) => [
+                u.username,
+                u.nombre_completo,
+                u.email ?? '',
+                u.rol.nombre,
+                u.estado,
+                u.ultimo_acceso ? formatearFecha(u.ultimo_acceso) : 'Nunca entró',
+              ]),
+            })}
           />
         </div>
 

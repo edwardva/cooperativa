@@ -1482,16 +1482,6 @@ export const SociosPage = () => {
                                         <span>Editar socio</span>
                                       </button>
                                     )}
-                                    <button
-                                      onClick={() => {
-                                        setMenuAbiertoId(null)
-                                        // Imprimir ficha (pendiente)
-                                      }}
-                                      className="flex w-full items-center gap-3 px-4 py-2 text-sm text-neutral-700 transition hover:bg-neutral-50"
-                                    >
-                                      <Download className="h-4 w-4 text-emerald-600" />
-                                      <span>Imprimir ficha</span>
-                                    </button>
                                     {puedeReactivarRetirado && socio.estado === 'retirado' && (
                                       <>
                                         <div className="my-1 border-t border-neutral-200" />

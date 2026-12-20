@@ -30,6 +30,9 @@ import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { Badge } from '../components/ui/Badge'
 import { Drawer } from '../components/ui/Drawer'
+import { BotonImprimirListado, type HojaListado } from '../components/print/BotonImprimirListado'
+import { todasLasPaginas } from '../utils/todasLasPaginas'
+import { textoRango } from '../utils/rangoFechas'
 import { getErrorMessage } from '../services/api'
 import { usePermissions } from '../store/authStore'
 import { useEnterNavigation } from '../hooks/useEnterNavigation'
@@ -192,6 +195,44 @@ export default function TrabajadoresPage() {
   // Con filtros cambiando rápido, una respuesta vieja puede llegar después de
   // la nueva: sólo se aplica la del último pedido
   const pedidoListado = useRef(0)
+
+  /** Todos los del filtro, no sólo la página que se ve */
+  const prepararListado = async (): Promise<HojaListado> => {
+    const todos = await todasLasPaginas((page) =>
+      trabajadoresService.listarTrabajadores({
+        busqueda: busquedaAplicada || undefined,
+        feria_id: feriaFiltro ? Number(feriaFiltro) : undefined,
+        estado: estadoFiltro || undefined,
+        ingreso_desde: desde || undefined,
+        ingreso_hasta: hasta || undefined,
+        page,
+        limit: 100,
+      })
+    )
+    const feria = ferias.find((f) => String(f.id) === feriaFiltro)
+    return {
+      titulo: 'Listado de trabajadores',
+      subtitulo: 'Trabajadores de las ferias',
+      filtros: [
+        { label: 'Feria actual', value: feria ? nombreFeria(feria) : 'Todas' },
+        { label: 'Estado', value: ESTADOS.find((e) => e.value === estadoFiltro)?.label ?? 'Todos' },
+        { label: 'Ingreso', value: textoRango({ desde, hasta }) },
+        ...(busquedaAplicada ? [{ label: 'Búsqueda', value: busquedaAplicada }] : []),
+      ],
+      resumenes: [{ label: 'Trabajadores', value: String(todos.length) }],
+      columnas: ['Código', 'Identificación', 'Trabajador', 'Feria actual', 'Ingreso', 'Salud', 'Estado'],
+      columnasMayusculas: ['Trabajador'],
+      filas: todos.map((t) => [
+        t.codigo_trabajador,
+        `${t.persona.tipo_identificacion}-${t.persona.numero_identificacion}`,
+        `${t.persona.apellidos}, ${t.persona.nombres}`,
+        t.feria_actual ? nombreFeria(t.feria_actual) : '—',
+        dia(t.fecha_ingreso),
+        t.salud.asignada ? 'Asignada' : 'No',
+        t.estado,
+      ]),
+    }
+  }
 
   const cargar = useCallback(async () => {
     const pedido = ++pedidoListado.current
@@ -440,12 +481,15 @@ export default function TrabajadoresPage() {
             Expediente laboral, feria actual y salud asignada por la feria. Es independiente del expediente de ahorrista.
           </p>
         </div>
-        {puedeCrear && (
-          <Button onClick={abrirAlta}>
-            <Plus className="h-4 w-4" />
-            Nuevo trabajador
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-3">
+          <BotonImprimirListado disabled={total === 0} preparar={prepararListado} />
+          {puedeCrear && (
+            <Button onClick={abrirAlta}>
+              <Plus className="h-4 w-4" />
+              Nuevo trabajador
+            </Button>
+          )}
+        </div>
       </div>
 
       {aviso && (

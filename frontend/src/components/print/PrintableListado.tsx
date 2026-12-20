@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import { nombreEnMayusculas } from '../../utils/formatters';
@@ -26,6 +26,15 @@ export const FILAS_POR_PARTE = 5000;
 /** El listado se imprime por partes: la página no debe cerrar la vista previa al terminar de imprimir */
 export const seImprimePorPartes = (cantidadFilas: number) => cantidadFilas > FILAS_POR_PARTE;
 
+/** Con más columnas que estas la hoja va acostada: de pie se cortaban las últimas */
+const COLUMNAS_DE_PIE = 7;
+
+/** Ancho útil de una hoja carta en px, ya sin márgenes: acostada y de pie */
+const ANCHO_UTIL = { horizontal: 930, vertical: 688 };
+
+/** "1.234,50", "-100,00", "$5,00": a la derecha y sin partirse en dos renglones */
+const esMonto = (celda: string) => /^-?(Bs )?\$?[\d.]+,\d{2}$/.test(celda);
+
 interface PrintableListadoProps {
   titulo: string;
   subtitulo: string;
@@ -35,6 +44,8 @@ interface PrintableListadoProps {
   columnas: string[];
   filas: string[][];
   resumenes?: ResumenImpresion[];
+  /** Renglón de totales al pie de la tabla, una celda por columna */
+  totales?: string[];
   /** Columnas con nombres de socios/beneficiarios: sus celdas se imprimen en MAYUSCULAS. */
   columnasMayusculas?: string[];
   nota?: string;
@@ -56,6 +67,7 @@ export const PrintableListado = ({
   columnas,
   filas,
   resumenes = [],
+  totales,
   columnasMayusculas = [],
   nota,
   children,
@@ -84,6 +96,22 @@ export const PrintableListado = ({
     desde + filasParte.length
   )} de ${numero(filas.length)}`;
 
+  const horizontal = columnas.length > COLUMNAS_DE_PIE;
+
+  // Si aun así la tabla no cabe se achica: en papel no hay barra para correrla,
+  // y lo que se perdía era la última columna, la de los montos (20/12)
+  const tabla = useRef<HTMLTableElement>(null);
+  useLayoutEffect(() => {
+    const t = tabla.current;
+    if (!vistaPrevia || !t) return;
+    t.style.setProperty('zoom', '1');
+    t.style.width = 'min-content';
+    const minimo = t.offsetWidth;
+    t.style.width = '';
+    const util = ANCHO_UTIL[horizontal ? 'horizontal' : 'vertical'];
+    if (minimo > util) t.style.setProperty('zoom', String(Math.floor((util / minimo) * 100) / 100));
+  }, [vistaPrevia, horizontal, columnas, filas, parteActual]);
+
   // Esc cierra la vista previa
   useEffect(() => {
     if (!vistaPrevia || !onCerrarVistaPrevia) return;
@@ -93,6 +121,15 @@ export const PrintableListado = ({
     window.addEventListener('keydown', alPresionar);
     return () => window.removeEventListener('keydown', alPresionar);
   }, [vistaPrevia, onCerrarVistaPrevia]);
+
+  // Con la vista previa abierta sale sólo esa hoja y la página se quita del
+  // todo. Antes quedaba invisible pero ocupando su sitio, y detrás del listado
+  // salían hojas en blanco (20/12).
+  useEffect(() => {
+    if (!vistaPrevia) return;
+    document.body.classList.add('print-portal-active');
+    return () => document.body.classList.remove('print-portal-active');
+  }, [vistaPrevia]);
 
   return (
     <>
@@ -163,6 +200,22 @@ export const PrintableListado = ({
             text-transform: uppercase;
             letter-spacing: 0.04em;
           }
+        .cooperativa-print-table.angosta th,
+        .cooperativa-print-table.angosta td {
+            padding: 5px 6px !important;
+            font-size: 10px !important;
+            letter-spacing: 0 !important;
+          }
+        .cooperativa-print-table .monto {
+            text-align: right;
+            white-space: nowrap;
+          }
+        .cooperativa-print-root .cooperativa-print-totales td,
+        .cooperativa-preview .cooperativa-print-totales td {
+            background: #f3f4f6;
+            font-weight: 700;
+            break-inside: avoid;
+          }
         .cooperativa-print-root .cooperativa-print-header,
         .cooperativa-preview .cooperativa-print-header {
             border-bottom: 2px solid #d1d5db;
@@ -184,7 +237,8 @@ export const PrintableListado = ({
           }
       `}</style>
 
-      <div className="cooperativa-print-root">{contenido()}</div>
+      {/* Sin vista previa: lo que sale si imprimen desde el menú del navegador */}
+      {!vistaPrevia && <div className="cooperativa-print-root">{contenido()}</div>}
 
       {vistaPrevia &&
         createPortal(
@@ -192,9 +246,15 @@ export const PrintableListado = ({
             role="dialog"
             aria-modal="true"
             aria-label={`Vista previa: ${titulo}`}
-            className="fixed inset-0 z-[300] flex flex-col bg-neutral-900/60 print:hidden"
+            className="listado-print-host fixed inset-0 z-[300] flex flex-col bg-neutral-900/60 print:static print:block print:bg-white"
           >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-white px-4 py-3 shadow-sm">
+            <style>{`
+              @media print {
+                @page { size: letter ${horizontal ? 'landscape' : 'portrait'}; margin: 10mm; }
+                body > *:not(.listado-print-host) { display: none !important; }
+              }
+            `}</style>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 bg-white px-4 py-3 shadow-sm print:hidden">
               <div>
                 <p className="text-sm font-semibold text-neutral-900">Vista previa de impresión</p>
                 <p className="text-xs text-neutral-500">
@@ -237,9 +297,13 @@ export const PrintableListado = ({
                 </button>
               </div>
             </div>
-            <div className="flex-1 overflow-auto px-4 py-6">
+            <div className="flex-1 overflow-auto px-4 py-6 print:overflow-visible print:p-0">
               {/* Ancho de una hoja carta: lo que se ve es lo que sale */}
-              <div className="cooperativa-preview mx-auto w-full max-w-[216mm] bg-white p-6 text-neutral-900 shadow-xl sm:p-10">
+              <div
+                className={`cooperativa-preview mx-auto w-full ${
+                  horizontal ? 'max-w-[279mm]' : 'max-w-[216mm]'
+                } bg-white p-6 text-neutral-900 shadow-xl sm:p-10 print:max-w-none print:p-6 print:shadow-none`}
+              >
                 {contenido()}
               </div>
             </div>
@@ -279,13 +343,17 @@ export const PrintableListado = ({
         </div>
 
         {resumenes.length > 0 && (
-          <div className="cooperativa-print-no-break mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div
+            className={`cooperativa-print-no-break mb-4 grid ${
+              horizontal ? 'grid-cols-4 gap-2' : 'gap-3 sm:grid-cols-2 lg:grid-cols-4'
+            }`}
+          >
             {resumenes.map((resumen) => (
               <div key={resumen.label} className="rounded-xl border border-neutral-200 bg-neutral-50 p-3">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">
                   {resumen.label}
                 </div>
-                <div className="mt-1 text-lg font-bold text-neutral-900">{resumen.value}</div>
+                <div className={`mt-1 font-bold text-neutral-900 ${horizontal ? 'text-sm' : 'text-lg'}`}>{resumen.value}</div>
               </div>
             ))}
           </div>
@@ -296,7 +364,7 @@ export const PrintableListado = ({
         )}
 
         <div className="overflow-hidden rounded-2xl border border-neutral-200">
-          <table className="cooperativa-print-table">
+          <table ref={tabla} className={`cooperativa-print-table ${horizontal ? 'angosta' : ''}`}>
             <thead>
               <tr>
                 {columnas.map((columna) => (
@@ -309,7 +377,7 @@ export const PrintableListado = ({
                 filasParte.map((fila, index) => (
                   <tr key={`${desde + index}-${fila.join('-')}`}>
                     {fila.map((celda, celdaIndex) => (
-                      <td key={`${index}-${celdaIndex}`}>
+                      <td key={`${index}-${celdaIndex}`} className={esMonto(celda) ? 'monto' : undefined}>
                         {columnasMayusculas.includes(columnas[celdaIndex] ?? '') ? nombreEnMayusculas(celda) : celda}
                       </td>
                     ))}
@@ -320,6 +388,16 @@ export const PrintableListado = ({
                   <td colSpan={columnas.length} className="text-center text-neutral-500">
                     No hay registros para imprimir.
                   </td>
+                </tr>
+              )}
+              {/* Fila normal y no <tfoot>: el navegador repite el tfoot en cada hoja */}
+              {totales && filas.length > 0 && parteActual === partes - 1 && (
+                <tr className="cooperativa-print-totales">
+                  {totales.map((celda, i) => (
+                    <td key={i} className={esMonto(celda) ? 'monto' : undefined}>
+                      {celda}
+                    </td>
+                  ))}
                 </tr>
               )}
             </tbody>

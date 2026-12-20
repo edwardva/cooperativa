@@ -279,6 +279,8 @@ export const obtenerSocios = async (req: Request, res: Response): Promise<void> 
           estado: true,
           es_delegado: true,
           es_trabajador_triunfo: true,
+          suspendido_desde: true,
+          suspendido_hasta: true,
           ubicacion_id: true,
           ubicacion: { select: { id: true, codigo: true, nombre: true, direccion: true } },
         },

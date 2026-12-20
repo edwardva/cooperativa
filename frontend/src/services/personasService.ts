@@ -96,6 +96,7 @@ interface Respuesta<T> {
 
 export interface PersonaListada extends Persona {
   _count: { socios: number; trabajadores: number }
+  socios?: { codigo_socio: string }[]
 }
 
 export interface ServicioFicha {

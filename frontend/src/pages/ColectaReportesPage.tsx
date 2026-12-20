@@ -11,9 +11,10 @@
  * contrapartida de caja al debe.
  */
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
+  CalendarDays,
   FileDown,
   Loader2,
   Calculator,
@@ -30,6 +31,8 @@ import {
 } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
+import { FiltroFechas } from '../components/ui/FiltroFechas'
+import { DesglosePorDia } from '../components/colecta/DesglosePorDia'
 import { PrintableListado } from '../components/print/PrintableListado'
 import * as colectaService from '../services/colectaService'
 import authService from '../services/authService'
@@ -39,17 +42,21 @@ import type {
   CorteCaja,
   CorteCuadre,
   ExportacionFuneraria,
+  FilaReporte,
   ReporteCaja,
   ReportePorServicio,
 } from '../services/colectaService'
 import { getErrorMessage } from '../services/api'
+import { hoyVenezuela, textoRango } from '../utils/rangoFechas'
 
-type Vista = 'servicios' | 'caja' | 'funeraria' | 'asiento'
+type Vista = 'dia' | 'servicios' | 'caja' | 'funeraria' | 'asiento'
 
 /** Filtro por periodo: dia/rango, o un mes completo */
 type ModoPeriodo = 'rango' | 'mes'
 
-const hoyISO = (): string => new Date().toISOString().split('T')[0] ?? ''
+const VISTAS: Vista[] = ['dia', 'servicios', 'caja', 'funeraria', 'asiento']
+
+const hoyISO = (): string => hoyVenezuela()
 
 const money = (valor: number): string =>
   valor.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -100,7 +107,7 @@ const etiquetaServicio: Record<string, string> = {
   ahorro: 'Ahorro',
   funeraria: 'Funeraria',
   salud: 'Salud',
-  prestamo: 'Prestamo',
+  prestamo: 'Préstamos',
 }
 
 export default function ColectaReportesPage() {
@@ -110,7 +117,7 @@ export default function ColectaReportesPage() {
   // periodo, sumando a todos los que atendieron en ella
   const [vistaCierre, setVistaCierre] = useState(false)
   const navegar = useNavigate()
-  const [vista, setVista] = useState<Vista>('servicios')
+  const [vista, setVista] = useState<Vista>('dia')
   const [modoPeriodo, setModoPeriodo] = useState<ModoPeriodo>('rango')
   const [desde, setDesde] = useState(hoyISO())
   const [hasta, setHasta] = useState(hoyISO())
@@ -124,6 +131,8 @@ export default function ColectaReportesPage() {
   const [actualizadoA, setActualizadoA] = useState<Date | null>(null)
 
   const [reporte, setReporte] = useState<ReportePorServicio | null>(null)
+  const [porDia, setPorDia] = useState<ReportePorServicio | null>(null)
+  const [busquedaServicios, setBusquedaServicios] = useState('')
   const [caja, setCaja] = useState<ReporteCaja | null>(null)
   const [funeraria, setFuneraria] = useState<ExportacionFuneraria | null>(null)
   const [asiento, setAsiento] = useState<AsientoContable | null>(null)
@@ -140,13 +149,43 @@ export default function ColectaReportesPage() {
     [modoPeriodo, mes, desde, hasta]
   )
 
+  // Se llega con la vista elegida desde Colecta: /colecta/reportes?vista=servicios.
+  // La página queda montada en su pestaña, así que se mira cada vez que cambia.
+  const [parametros, setParametros] = useSearchParams()
+  useEffect(() => {
+    const pedida = parametros.get('vista') as Vista | null
+    if (!pedida) return
+    if (VISTAS.includes(pedida)) setVista(pedida)
+    setParametros({}, { replace: true })
+  }, [parametros, setParametros])
+
+  const verDia = (fecha: string) => {
+    setModoPeriodo('rango')
+    setDesde(fecha)
+    setHasta(fecha)
+    setServicio('todos')
+    setBusquedaServicios('')
+    setVista('servicios')
+  }
+
+  // Al cambiar de fecha rápido, una respuesta vieja puede llegar después de la
+  // nueva y dejar en pantalla los montos de otro día
+  const pedido = useRef(0)
+
   const cargar = useCallback(async () => {
+    // Mientras se escribe una fecha el campo queda vacío: todavía no se busca
+    if ('mes' in periodo ? !periodo.mes : !periodo.desde || !periodo.hasta) return
+    const n = ++pedido.current
+    const vigente = () => n === pedido.current
     setCargando(true)
     setError('')
     try {
-      if (vista === 'servicios') {
+      if (vista === 'dia') {
+        const r = await colectaService.obtenerReportePorServicio({ ...periodo, solo_totales: true })
+        if (r.success && vigente()) setPorDia(r.data)
+      } else if (vista === 'servicios') {
         const r = await colectaService.obtenerReportePorServicio({ ...periodo, servicio })
-        if (r.success) setReporte(r.data)
+        if (r.success && vigente()) setReporte(r.data)
       } else if (vista === 'caja') {
         const r = await colectaService.obtenerReporteCaja({
           ...periodo,
@@ -154,23 +193,30 @@ export default function ColectaReportesPage() {
             ? { caja_id: cajaFiltro === 'sin' || cajaFiltro === 'digital' ? cajaFiltro : Number(cajaFiltro) }
             : {}),
         })
-        if (r.success) {
+        if (r.success && vigente()) {
           setCaja(r.data)
           setActualizadoA(new Date())
         }
       } else if (vista === 'funeraria') {
         const r = await colectaService.obtenerExportacionFuneraria(periodo)
-        if (r.success) setFuneraria(r.data)
+        if (r.success && vigente()) setFuneraria(r.data)
       } else {
         const r = await colectaService.obtenerAsientoContable(
           periodo as { desde: string; hasta: string }
         )
-        if (r.success) setAsiento(r.data)
+        if (r.success && vigente()) setAsiento(r.data)
       }
     } catch (err) {
+      if (!vigente()) return
+      // Con error no quedan a la vista los montos de otra fecha
+      setPorDia(null)
+      setReporte(null)
+      setCaja(null)
+      setFuneraria(null)
+      setAsiento(null)
       setError(getErrorMessage(err) || 'Error al generar el reporte')
     } finally {
-      setCargando(false)
+      if (vigente()) setCargando(false)
     }
   }, [vista, periodo, servicio, cajaFiltro])
 
@@ -192,21 +238,49 @@ export default function ColectaReportesPage() {
   }, [vista, incluyeHoy, cargar])
 
   const rango =
-    modoPeriodo === 'mes' ? `mes ${mes}` : desde === hasta ? desde : `${desde} al ${hasta}`
+    modoPeriodo === 'mes' ? `mes ${mes.split('-').reverse().join('/')}` : textoRango({ desde, hasta })
 
   const filtrosImpresion = useMemo(
     () => [
       { label: 'Periodo', value: rango },
       { label: 'Servicio', value: SERVICIOS.find((s) => s.value === servicio)?.label ?? servicio },
+      ...(busquedaServicios.trim() ? [{ label: 'Búsqueda', value: busquedaServicios.trim() }] : []),
     ],
-    [rango, servicio]
+    [rango, servicio, busquedaServicios]
   )
+
+  const filasVistas = useMemo(() => {
+    const q = busquedaServicios.trim().toLowerCase()
+    const filas = reporte?.filas ?? []
+    if (!q) return filas
+    return filas.filter((f) =>
+      [f.codigo_socio, f.cedula, f.socio, f.numero_acuerdo ?? '', f.cajero, f.colecta_id ? `#${f.colecta_id}` : ''].some((x) =>
+        x.toLowerCase().includes(q)
+      )
+    )
+  }, [reporte, busquedaServicios])
+
+  // Los totales son siempre los de los renglones que se están viendo
+  const resumen = useMemo(() => {
+    const totalizar = (filas: FilaReporte[]) => ({
+      cantidad: filas.length,
+      personas: new Set(filas.map((f) => f.codigo_socio)).size,
+      bs: filas.reduce((t, f) => t + f.monto_bs, 0),
+      usd: filas.reduce((t, f) => t + f.monto_usd, 0),
+    })
+    return {
+      total: totalizar(filasVistas),
+      porServicio: ['funeraria', 'salud', 'ahorro', 'prestamo']
+        .map((s) => ({ servicio: s, ...totalizar(filasVistas.filter((f) => f.servicio === s)) }))
+        .filter((s) => s.cantidad > 0),
+    }
+  }, [filasVistas])
 
   // Agrupado por sector, con subtotal, como los listados de funeraria y salud
   // del sistema viejo (verificado el 29/11)
   const gruposServicio = useMemo(() => {
-    const grupos = new Map<string, { clave: string; sector: string; filas: NonNullable<typeof reporte>['filas']; bs: number; usd: number }>()
-    for (const f of reporte?.filas ?? []) {
+    const grupos = new Map<string, { clave: string; sector: string; filas: FilaReporte[]; bs: number; usd: number }>()
+    for (const f of filasVistas) {
       const clave = f.sector_codigo ?? '~'
       const g = grupos.get(clave) ?? { clave, sector: f.sector ?? 'Sin sector', filas: [], bs: 0, usd: 0 }
       g.filas.push(f)
@@ -214,8 +288,10 @@ export default function ColectaReportesPage() {
       g.usd += f.monto_usd
       grupos.set(clave, g)
     }
-    return [...grupos.values()].sort((x, y) => x.clave.localeCompare(y.clave))
-  }, [reporte])
+    return [...grupos.values()]
+      .map((g) => ({ ...g, personas: new Set(g.filas.map((f) => f.codigo_socio)).size }))
+      .sort((x, y) => x.clave.localeCompare(y.clave))
+  }, [filasVistas])
 
   const filasServicios = useMemo(
     () =>
@@ -232,10 +308,10 @@ export default function ColectaReportesPage() {
           f.es_reintegro ? 'reint.' : f.semanas != null ? String(f.semanas) : '—',
           f.pagado_hasta_texto,
           f.cajero,
-          money(f.monto_usd),
           money(f.monto_bs),
+          money(f.monto_usd),
         ]),
-        ['', '', '', '', `Subtotal ${g.sector}`, '', '', '', '', '', money(g.usd), money(g.bs)],
+        ['', '', '', '', `Subtotal ${g.sector}`, '', '', '', '', '', money(g.bs), money(g.usd)],
       ]),
     [gruposServicio]
   )
@@ -271,7 +347,7 @@ export default function ColectaReportesPage() {
         <div>
           <h1 className="text-3xl font-semibold text-neutral-900">Reportes de colecta</h1>
           <p className="mt-1 text-sm text-neutral-600">
-            Detalle de lo cobrado por servicio y asiento contable del periodo.
+            Busque por fecha lo recibido cada día, sus movimientos, el cuadre de caja y el asiento contable.
           </p>
         </div>
         <div className="flex gap-2">
@@ -292,7 +368,8 @@ export default function ColectaReportesPage() {
       {/* Pestanas */}
       <div className="flex gap-2 border-b border-neutral-200">
         {([
-          { id: 'servicios' as const, label: 'Por servicio', icon: ListFilter },
+          { id: 'dia' as const, label: 'Recibido por día', icon: CalendarDays },
+          { id: 'servicios' as const, label: 'Movimientos por fecha', icon: ListFilter },
           { id: 'caja' as const, label: 'Cuadre de caja', icon: Wallet },
           { id: 'funeraria' as const, label: 'Envio a funeraria', icon: Shield },
           { id: 'asiento' as const, label: 'Asiento contable', icon: Calculator },
@@ -336,16 +413,13 @@ export default function ColectaReportesPage() {
               <input type="month" value={mes} onChange={(e) => setMes(e.target.value)} className={controlClass} />
             </label>
           ) : (
-            <>
-              <label className="text-sm font-medium text-neutral-700">
-                <span className="mb-1.5 block">Desde</span>
-                <input type="date" value={desde} onChange={(e) => setDesde(e.target.value)} className={controlClass} />
-              </label>
-              <label className="text-sm font-medium text-neutral-700">
-                <span className="mb-1.5 block">Hasta</span>
-                <input type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} className={controlClass} />
-              </label>
-            </>
+            <FiltroFechas
+              valor={{ desde, hasta }}
+              onCambiar={(r) => {
+                setDesde(r.desde)
+                setHasta(r.hasta)
+              }}
+            />
           )}
           {vista === 'caja' && (
             <label className="text-sm font-medium text-neutral-700">
@@ -388,38 +462,64 @@ export default function ColectaReportesPage() {
         </div>
       )}
 
+      {/* VISTA: RECIBIDO POR DÍA */}
+      {vista === 'dia' && (
+        <DesglosePorDia
+          dias={porDia?.por_dia ?? []}
+          personas={porDia?.resumen.personas ?? 0}
+          cargando={cargando}
+          periodo={rango}
+          onVerDia={verDia}
+          vistaPrevia={vistaPrevia}
+          onCerrarVistaPrevia={() => setVistaPrevia(false)}
+        />
+      )}
+
       {/* VISTA: POR SERVICIO */}
       {vista === 'servicios' && (
         <>
           {reporte && (
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-              {Object.entries(reporte.resumen.por_servicio).map(([srv, datos]) => (
-                <Card key={srv} className="p-4">
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+              {resumen.porServicio.map((datos) => (
+                <Card key={datos.servicio} className="p-4">
                   <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
-                    {etiquetaServicio[srv] ?? srv}
+                    {etiquetaServicio[datos.servicio] ?? datos.servicio}
                   </p>
                   <p className="mt-1.5 text-2xl font-bold tabular-nums text-neutral-900">
-                    ${money(datos.usd)}
+                    {money(datos.bs)} Bs
                   </p>
+                  <p className="text-sm tabular-nums text-emerald-600">${money(datos.usd)}</p>
                   <p className="text-xs tabular-nums text-neutral-500">
-                    {datos.cantidad} cobro(s) · {datos.personas} persona(s) · {money(datos.bs)} Bs
+                    {datos.cantidad} movimiento(s) · {datos.personas} persona(s)
                   </p>
                 </Card>
               ))}
               <Card className="border-primary-200 bg-primary-50/60 p-4">
                 <p className="text-xs font-semibold uppercase tracking-wide text-primary-700">Total</p>
                 <p className="mt-1.5 text-2xl font-bold text-primary-900">
-                  ${money(reporte.resumen.total_usd)}
+                  {money(resumen.total.bs)} Bs
                 </p>
+                <p className="text-sm tabular-nums text-emerald-600">${money(resumen.total.usd)}</p>
                 <p className="text-xs tabular-nums text-primary-700">
-                  {reporte.resumen.cantidad} linea(s) · {reporte.resumen.personas} persona(s) ·{' '}
-                  {money(reporte.resumen.total_bs)} Bs
+                  {resumen.total.cantidad} movimiento(s) · {resumen.total.personas} persona(s)
                 </p>
               </Card>
             </div>
           )}
 
           <Card padding="none" className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 px-4 py-3">
+              <h3 className="text-sm font-semibold text-neutral-800">Movimientos ({filasVistas.length})</h3>
+              <div className="relative w-full sm:w-96">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+                <input
+                  value={busquedaServicios}
+                  onChange={(e) => setBusquedaServicios(e.target.value)}
+                  placeholder="Buscar expediente, cédula, socio, acuerdo o cajero"
+                  className="h-10 w-full rounded-lg border border-neutral-200 bg-white pl-9 pr-3 text-sm outline-none focus:border-primary-400 focus:ring-2 focus:ring-primary-100"
+                />
+              </div>
+            </div>
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-neutral-200">
                 <thead className="bg-neutral-50">
@@ -435,8 +535,8 @@ export default function ColectaReportesPage() {
                     <th className="px-3 py-3 text-left">Pagado hasta</th>
                     <th className="px-3 py-3 text-right">Interés Bs</th>
                     <th className="px-3 py-3 text-left">Cajero</th>
-                    <th className="px-3 py-3 text-right">USD</th>
                     <th className="px-3 py-3 text-right">Bs</th>
+                    <th className="px-3 py-3 text-right">USD</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 bg-white">
@@ -452,7 +552,7 @@ export default function ColectaReportesPage() {
                   ) : gruposServicio.length === 0 ? (
                     <tr>
                       <td colSpan={13} className="px-6 py-12 text-center text-neutral-500">
-                        No hay cobros en el periodo seleccionado
+                        {busquedaServicios.trim() ? 'Nada coincide con la búsqueda en estas fechas' : 'No hay movimientos en estas fechas'}
                       </td>
                     </tr>
                   ) : (
@@ -486,15 +586,15 @@ export default function ColectaReportesPage() {
                               {f.interes_bs != null ? money(f.interes_bs) : '—'}
                             </td>
                             <td className="whitespace-nowrap px-3 py-2.5 text-sm text-neutral-600">{f.cajero}</td>
-                            <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm font-medium tabular-nums text-neutral-900">
-                              {money(f.monto_usd)}
-                            </td>
                             <td
-                              className={`whitespace-nowrap px-3 py-2.5 text-right text-sm tabular-nums ${
-                                f.monto_bs < 0 ? 'text-red-600' : 'text-neutral-600'
+                              className={`whitespace-nowrap px-3 py-2.5 text-right text-sm font-medium tabular-nums ${
+                                f.monto_bs < 0 ? 'text-red-600' : 'text-neutral-900'
                               }`}
                             >
                               {money(f.monto_bs)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5 text-right text-sm tabular-nums text-emerald-600">
+                              {money(f.monto_usd)}
                             </td>
                           </tr>
                         ))}
@@ -502,8 +602,8 @@ export default function ColectaReportesPage() {
                           <td colSpan={11} className="px-3 py-2 text-right text-sm font-semibold text-neutral-700">
                             Subtotal {g.sector}
                           </td>
-                          <td className="whitespace-nowrap px-3 py-2 text-right text-sm font-semibold tabular-nums">{money(g.usd)}</td>
                           <td className="whitespace-nowrap px-3 py-2 text-right text-sm font-semibold tabular-nums">{money(g.bs)}</td>
+                          <td className="whitespace-nowrap px-3 py-2 text-right text-sm font-semibold tabular-nums text-emerald-600">{money(g.usd)}</td>
                         </tr>
                       </Fragment>
                     ))
@@ -515,24 +615,24 @@ export default function ColectaReportesPage() {
 
           {/* Resumen por sector: total y personas, como el cuadro
               "Distrito · Total · Num_Per" del sistema viejo */}
-          {(reporte?.por_sector ?? []).length > 0 && (
+          {gruposServicio.length > 0 && (
             <Card padding="none" className="overflow-hidden">
               <div className="border-b border-neutral-200 bg-neutral-50 px-4 py-2.5">
                 <h3 className="text-sm font-semibold text-neutral-800">Resumen por sector</h3>
               </div>
               <table className="min-w-full text-sm">
                 <tbody className="divide-y divide-neutral-100">
-                  {reporte!.por_sector.map((x) => (
-                    <tr key={x.codigo ?? 'sin'}>
+                  {gruposServicio.map((x) => (
+                    <tr key={x.clave}>
                       <td className="px-4 py-2 text-neutral-800">{x.sector}</td>
                       <td className="px-4 py-2 text-right tabular-nums text-neutral-600">{x.personas} persona(s)</td>
-                      <td className="px-4 py-2 text-right font-semibold tabular-nums text-neutral-900">{money(x.total_bs)} Bs</td>
+                      <td className="px-4 py-2 text-right font-semibold tabular-nums text-neutral-900">{money(x.bs)} Bs</td>
                     </tr>
                   ))}
                   <tr className="bg-neutral-50 font-semibold">
                     <td className="px-4 py-2">Total</td>
-                    <td className="px-4 py-2 text-right tabular-nums">{reporte!.resumen.personas} persona(s)</td>
-                    <td className="px-4 py-2 text-right tabular-nums">{money(reporte!.resumen.total_bs)} Bs</td>
+                    <td className="px-4 py-2 text-right tabular-nums">{resumen.total.personas} persona(s)</td>
+                    <td className="px-4 py-2 text-right tabular-nums">{money(resumen.total.bs)} Bs</td>
                   </tr>
                 </tbody>
               </table>
@@ -612,21 +712,25 @@ export default function ColectaReportesPage() {
           <PrintableListado
             vistaPrevia={vistaPrevia}
             onCerrarVistaPrevia={() => setVistaPrevia(false)}
-            titulo="Colecta por servicio"
-            subtitulo={`Detalle de cobros del ${rango}`}
+            titulo="Movimientos de colecta"
+            subtitulo={`Movimientos del ${rango}`}
             filtros={filtrosImpresion}
             resumenes={[
-              ...(reporte?.por_sector ?? []).map((x) => ({
-                label: x.sector,
-                value: `${money(x.total_bs)} Bs · ${x.personas} pers.`,
+              ...resumen.porServicio.map((s) => ({
+                label: etiquetaServicio[s.servicio] ?? s.servicio,
+                value: `${money(s.bs)} Bs · ${s.personas} pers.`,
               })),
-              { label: 'Personas', value: String(reporte?.resumen.personas ?? 0) },
-              { label: 'Total Bs', value: money(reporte?.resumen.total_bs ?? 0) },
-              { label: 'Total USD', value: `$${money(reporte?.resumen.total_usd ?? 0)}` },
+              ...(gruposServicio.length > 1
+                ? gruposServicio.map((x) => ({ label: x.sector, value: `${money(x.bs)} Bs · ${x.personas} pers.` }))
+                : []),
+              { label: 'Personas', value: String(resumen.total.personas) },
+              { label: 'Total Bs', value: money(resumen.total.bs) },
+              { label: 'Total USD', value: `$${money(resumen.total.usd)}` },
             ]}
-            columnas={['Fecha', 'Colecta', 'Servicio', 'Expediente', 'Socio', 'Cédula', 'Acuerdo / cuenta', 'Sem.', 'Pagado hasta', 'Cajero', 'USD', 'Bs']}
+            columnas={['Fecha', 'Colecta', 'Servicio', 'Expediente', 'Socio', 'Cédula', 'Acuerdo / cuenta', 'Sem.', 'Pagado hasta', 'Cajero', 'Bs', 'USD']}
             columnasMayusculas={['Socio']}
             filas={filasServicios}
+            totales={['TOTAL', '', '', '', '', '', '', '', '', '', money(resumen.total.bs), money(resumen.total.usd)]}
             nota={
               [
                 (reporte?.desembolsos ?? []).length
@@ -1153,6 +1257,31 @@ export default function ColectaReportesPage() {
             </div>
           </Card>
         </>
+      )}
+
+      {/* En esta pestaña el botón Imprimir no hacía nada */}
+      {vista === 'funeraria' && vistaPrevia && (
+        <PrintableListado
+          vistaPrevia
+          onCerrarVistaPrevia={() => setVistaPrevia(false)}
+          titulo="Pagos de funeraria"
+          subtitulo={`Pagos del ${rango}`}
+          filtros={[{ label: 'Periodo', value: rango }]}
+          resumenes={[
+            { label: 'Pagos', value: String(funeraria?.cantidad ?? 0) },
+            { label: 'Total Bs', value: money(funeraria?.total_bs ?? 0) },
+          ]}
+          columnas={['Socio', 'Acuerdo', 'Nombre', 'Semana', 'Monto Bs']}
+          columnasMayusculas={['Nombre']}
+          filas={(funeraria?.filas ?? []).map((f) => [
+            f.socio,
+            f.acuerdo || 'Sin número',
+            f.nombre,
+            f.semana != null ? `${String(f.semana).padStart(2, '0')}${f.ano ? `/${f.ano}` : ''}` : '—',
+            money(f.monto_bs),
+          ])}
+          totales={['TOTAL', '', '', '', money(funeraria?.total_bs ?? 0)]}
+        />
       )}
 
       {/* VISTA: ASIENTO CONTABLE */}

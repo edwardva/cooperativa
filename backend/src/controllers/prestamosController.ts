@@ -26,10 +26,10 @@ import {
   interesMensualYDiario,
   planDeCuotas,
 } from '../utils/planPrestamo';
-import { fechaDia, hoyDia } from '../utils/fechaDia';
+import { fechaDia, hoyDia, textoDia } from '../utils/fechaDia';
 import { resolverTasa } from '../services/tasaCambioService';
 import { diferencialDePrestamo } from '../services/diferencialCambiarioService';
-import { carteraPrestamos } from '../services/carteraService';
+import { carteraPrestamos, cobrosPrestamos } from '../services/carteraService';
 import { registrarAuditoria } from '../services/auditoriaService';
 import { nombreEnMayusculas } from '../utils/reportes';
 import { etiquetaFeria } from '../services/trabajadoresService';
@@ -1282,6 +1282,16 @@ export const reversarAbono = async (req: Request, res: Response): Promise<void> 
 // REPORTES
 // ============================================
 
+/** Fecha AAAA-MM-DD de un filtro, o nada si no se puso */
+const diaOpcional = (valor: unknown): string | undefined => {
+  const dia = valor ? String(valor) : '';
+  if (!dia) return undefined;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dia) || isNaN(new Date(`${dia}T00:00:00Z`).getTime())) {
+    throw new BadRequestError('La fecha debe tener el formato AAAA-MM-DD');
+  }
+  return dia;
+};
+
 /**
  * GET /api/prestamos/reportes/cartera
  *
@@ -1290,9 +1300,33 @@ export const reversarAbono = async (req: Request, res: Response): Promise<void> 
  */
 export const reporteCartera = async (req: Request, res: Response): Promise<void> => {
   try {
-    res.json({ success: true, data: await carteraPrestamos(String(req.query.vista ?? 'por_cobrar')) });
+    res.json({
+      success: true,
+      data: await carteraPrestamos(String(req.query.vista ?? 'por_cobrar'), {
+        desde: diaOpcional(req.query.desde),
+        hasta: diaOpcional(req.query.hasta),
+      }),
+    });
   } catch (error) {
     responderError(res, error, 'Error al generar el reporte de cartera');
+  }
+};
+
+/**
+ * GET /api/prestamos/reportes/cobros?desde=&hasta=
+ *
+ * Los abonos cobrados en esas fechas, vengan de la colecta o de Préstamos
+ * (pedido del 20/12: "préstamos cobrados por día"). Sin fechas, los de hoy.
+ */
+export const reporteCobros = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const hoy = textoDia(hoyDia());
+    const desde = diaOpcional(req.query.desde) ?? hoy;
+    const hasta = diaOpcional(req.query.hasta) ?? desde;
+    if (desde > hasta) throw new BadRequestError('La fecha desde no puede ser posterior a la fecha hasta');
+    res.json({ success: true, data: await cobrosPrestamos(desde, hasta) });
+  } catch (error) {
+    responderError(res, error, 'Error al generar los cobros de préstamos');
   }
 };
 

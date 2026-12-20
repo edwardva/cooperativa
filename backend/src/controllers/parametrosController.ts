@@ -9,7 +9,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../lib/prisma';
 import { z } from 'zod';
-import { consultarTasaBcv, sincronizarTasa } from '../services/tasaCambioService';
+import { CLAVE_TASA_SEMANAL, consultarTasaBcv, sincronizarTasa } from '../services/tasaCambioService';
 import { logger } from '../utils/logger';
 
 // ============================================
@@ -243,11 +243,27 @@ export const actualizarParametro = async (
       return;
     }
 
+    // Con esta tasa se cobra: un "940,50" mal escrito no puede guardarse y
+    // quedar ignorado en silencio
+    if (parametroExistente.clave === CLAVE_TASA_SEMANAL) {
+      const tasa = Number(validacion.data.valor);
+      if (!Number.isFinite(tasa) || tasa < 0 || tasa >= 1_000_000) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'La tasa de la semana debe ser un número, con punto para los decimales (ej. 940.50)',
+          },
+        });
+        return;
+      }
+    }
+
     const parametro = await prisma.parametroSistema.update({
       where: { id: parseInt(id, 10) },
       data: {
         ...validacion.data,
-        actualizado_por: (req as any).user?.id,
+        actualizado_por: req.user?.userId,
       },
     });
 

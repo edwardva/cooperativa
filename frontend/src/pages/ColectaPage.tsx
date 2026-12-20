@@ -15,6 +15,7 @@
  */
 
 import type { ReactNode } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
@@ -35,6 +36,9 @@ import {
   ListChecks,
   Search as SearchIcon,
   Scale,
+  FolderSearch,
+  CalendarDays,
+  Undo2,
 } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
@@ -42,6 +46,9 @@ import { Badge } from '../components/ui/Badge'
 import * as colectaService from '../services/colectaService'
 import { cargarAnosConfirmados, periodoDeFecha } from '../services/semanasColectaService'
 import { CierreDelAno } from '../components/colecta/CierreDelAno'
+import { CierresCaja } from '../components/colecta/CierresCaja'
+import { ListadoCobros } from '../components/colecta/ListadoCobros'
+import { ReversoCobro } from '../components/colecta/ReversoCobro'
 import { ConciliacionCaja } from '../components/colecta/ConciliacionCaja'
 import type {
   AsambleaOpcion,
@@ -68,9 +75,11 @@ import {
 } from '../components/colecta/HistorialRapido'
 import { HistorialSuspensiones } from '../components/colecta/HistorialSuspensiones'
 import { PaqueteSemanalCard } from '../components/colecta/PaqueteSemanal'
+import { PrintableReciboColecta } from '../components/print/PrintableReciboColecta'
 import { PrintableLibretaAhorro } from '../components/print/PrintableLibretaAhorro'
 // Columnas de solo fecha: con new Date() salen un dia antes en Venezuela (UTC-4)
 import { fechaCorta } from '../components/colecta/presentacion'
+import { capitalDeCuota, cobroDeAbono } from '../components/colecta/abonoPrestamo'
 import { DistintivoTrabajadorTriunfo } from '../components/socios/DistintivoTrabajadorTriunfo'
 
 const controlClass =
@@ -98,6 +107,8 @@ const etiquetaServicio = (tipo: Cobrable['tipo']): string =>
     salud: 'Salud',
     prestamo: 'Prestamo',
   })[tipo]
+
+const redondear = (v: number): number => Math.round(v * 100) / 100
 
 const money = (valor: number, decimales = 2): string =>
   valor.toLocaleString('es-VE', {
@@ -129,13 +140,11 @@ function OpcionesColecta({
 }
 
 export default function ColectaPage() {
+  const navegar = useNavigate()
   const { hasPermission } = usePermissions()
   const puedeCobrar = hasPermission('colecta', 'create')
 
   const [pestana, setPestana] = useState<'cobrar' | 'movimientos'>('cobrar')
-  // El reverso desde la pantalla de cobro filtra por el socio en pantalla; la
-  // pestana "Movimientos de hoy" sigue mostrando todo lo cobrado
-  const [reversoDeSocio, setReversoDeSocio] = useState(false)
 
   // Disposicion de la pantalla. La cooperativa pidio ver la colecta "muy
   // parecido a la vista del sistema actual": horizontal y sin desplazarse. En
@@ -170,7 +179,9 @@ export default function ColectaPage() {
   const [termino, setTermino] = useState('')
   const [buscando, setBuscando] = useState(false)
   const [error, setError] = useState('')
+  // Del día: préstamos. De la semana: ahorro, funeraria y salud (17/12)
   const [tasa, setTasa] = useState<number | null>(null)
+  const [tasaSemanal, setTasaSemanal] = useState<{ tasa: number; configurada: boolean } | null>(null)
   const [candidatos, setCandidatos] = useState<SocioColecta[]>([])
   // Solo para los modales: la pantalla de cobro tiene su propio flujo de teclado
   // (Enter busca, Ctrl+Enter cobra, F2 vuelve al buscador)
@@ -218,6 +229,7 @@ export default function ColectaPage() {
   // recibo queda arriba de la pagina y desde el boton Enviar no se ve, solo se
   // ve la pantalla en cero (observacion del 16/11)
   const [ventanaRecibo, setVentanaRecibo] = useState(false)
+  const [imprimiendoRecibo, setImprimiendoRecibo] = useState(false)
 
   // --- Libreta de ahorro para imprimir ---
   const [libreta, setLibreta] = useState<{
@@ -236,6 +248,15 @@ export default function ColectaPage() {
   const [modalCierre, setModalCierre] = useState(false)
   // Conciliación de caja (15/12): lo cobrado por tipo contra lo contado en físico
   const [modalConciliacion, setModalConciliacion] = useState(false)
+  // Cierres ya hechos, buscados por fecha, y el que está abierto (19/12)
+  const [modalCierres, setModalCierres] = useState(false)
+  const [cierreAbierto, setCierreAbierto] = useState<number | null>(null)
+  const [versionCierres, setVersionCierres] = useState(0)
+  // Reverso: pregunta el expediente; el listado ya no tiene botones (19/12)
+  const [modalReverso, setModalReverso] = useState(false)
+  const puedeReversar = hasPermission('colecta', 'delete')
+  // Los cobros que se van a cerrar, para verlos antes de confirmar
+  const [cobrosPorCerrar, setCobrosPorCerrar] = useState<colectaService.MovimientoCierre[] | null>(null)
   const [obsCierre, setObsCierre] = useState('')
   const [cerrando, setCerrando] = useState(false)
 
@@ -253,6 +274,15 @@ export default function ColectaPage() {
       // El resumen es informativo; su fallo no debe bloquear el cobro
     }
   }, [veTodasLasCajas])
+
+  useEffect(() => {
+    if (!modalCierre) return setCobrosPorCerrar(null)
+    colectaService
+      .obtenerConciliacion()
+      .then((r) => setCobrosPorCerrar(r.data.movimientos))
+      // El cierre no depende del listado: sin él se puede cerrar igual
+      .catch(() => setCobrosPorCerrar([]))
+  }, [modalCierre])
 
   useEffect(() => {
     void cargarResumen()
@@ -279,6 +309,10 @@ export default function ColectaPage() {
       if (!respuesta.success) throw new Error('No fue posible buscar')
 
       setTasa(respuesta.data.tasa)
+      setTasaSemanal({
+        tasa: respuesta.data.tasa_semanal,
+        configurada: respuesta.data.tasa_semanal_configurada,
+      })
       setAsambleas(respuesta.data.asambleas ?? [])
       // Tarifas de solo lectura y semana en curso: se muestran, no se editan
       setTarifas(respuesta.data.tarifas ?? null)
@@ -419,7 +453,9 @@ export default function ColectaPage() {
       } else {
         const semanas = Math.max(cobrable.semanas_sin_pago ?? 0, 1)
         copia[clave] = {
-          monto_usd: String(cobrable.monto_sugerido_usd ?? ''),
+          monto_usd: String(
+            cobrable.tipo === 'prestamo' ? capitalDeCuota(cobrable) : (cobrable.monto_sugerido_usd ?? '')
+          ),
           semanas: cobrable.tipo === 'ahorro' ? 0 : semanas,
         }
       }
@@ -442,26 +478,43 @@ export default function ColectaPage() {
     [reintegros]
   )
 
-  /** Abonos a prestamo: lo unico que sigue siendo un carrito manual */
-  const totalVoluntario = useMemo(
-    () => Object.values(lineas).reduce((acc, l) => acc + (parseFloat(l.monto_usd) || 0), 0),
-    [lineas]
+  /**
+   * Abonos a prestamo: lo unico que sigue siendo un carrito manual. A lo que
+   * escribe el cajero se le suma el interes de cada prestamo (17/12).
+   */
+  const abonos = useMemo(
+    () =>
+      (socio?.cobrables ?? [])
+        .filter((c) => c.tipo === 'prestamo')
+        .map((c) => cobroDeAbono(c, lineas[claveCobrable(c)]?.monto_usd))
+        .filter((a) => a.total > 0),
+    [socio, lineas]
   )
+  const totalVoluntario = redondear(abonos.reduce((acc, a) => acc + a.total, 0))
+  const interesVoluntario = redondear(abonos.reduce((acc, a) => acc + a.interes, 0))
 
   // El paquete ya incluye el ahorro adicional: se le pasa al calcularlo, asi
   // que sumarlo aqui otra vez lo duplicaria.
   const totalPaquete = paquete?.totales.total_usd ?? 0
 
   const totalUsd = useMemo(
-    () => totalPaquete + totalVoluntario + totalReintegros,
+    () => redondear(totalPaquete + totalVoluntario + totalReintegros),
     [totalPaquete, totalVoluntario, totalReintegros]
   )
-  // Bs del paquete tal cual (el ahorro adicional viene en Bs exactos) mas lo
-  // voluntario convertido a la tasa
+  // Bs del paquete tal cual (el ahorro adicional viene en Bs exactos), mas los
+  // abonos a la tasa del dia y los reintegros a la de la semana. Cada renglon se
+  // redondea solo, igual que al registrarlo: el total no puede diferir en centimos
   const totalBs = useMemo(
     () =>
-      (paquete?.totales.total_bs ?? 0) + (tasa ? (totalVoluntario + totalReintegros) * tasa : 0),
-    [paquete, totalVoluntario, totalReintegros, tasa]
+      redondear(
+        (paquete?.totales.total_bs ?? 0) +
+          abonos.reduce((acc, a) => acc + redondear(a.total * (tasa ?? 0)), 0) +
+          Object.values(reintegros).reduce(
+            (acc, v) => acc + redondear((parseFloat(v) || 0) * (tasaSemanal?.tasa ?? 0)),
+            0
+          )
+      ),
+    [paquete, abonos, reintegros, tasa, tasaSemanal]
   )
   const cantidadLineas = (paquete?.renglones.length ?? 0) + Object.keys(lineas).length
 
@@ -488,8 +541,8 @@ export default function ColectaPage() {
     // Abonos a prestamo: operacion voluntaria, aparte del paquete semanal
     for (const cobrable of socio.cobrables) {
       if (cobrable.tipo !== 'prestamo') continue
-      const linea = lineas[claveCobrable(cobrable)]
-      const monto = parseFloat(linea?.monto_usd ?? '') || 0
+      // Con el interes ya sumado: el backend lo aplica primero y el resto al capital
+      const monto = cobroDeAbono(cobrable, lineas[claveCobrable(cobrable)]?.monto_usd).total
       if (monto > 0) {
         detalles.push({
           servicio: 'prestamo',
@@ -575,7 +628,9 @@ export default function ColectaPage() {
       if (pestana !== 'cobrar') return
       // Con el cierre o la conciliación abiertos no hay atajos de cobro: un
       // Ctrl+Enter ahí no debe cobrar (15/12)
-      if (modalCierre || modalConciliacion) return
+      if (modalCierre || modalConciliacion || modalCierres || modalReverso || cierreAbierto !== null) return
+      // Esc cierra la hoja que se va a imprimir, no el cobro que hay debajo
+      if (libreta || imprimiendoRecibo) return
 
       // Con el resumen del cobro abierto, Esc solo lo cierra y no se cobra nada
       if (ventanaRecibo) {
@@ -619,6 +674,8 @@ export default function ColectaPage() {
       if (!respuesta.success) throw new Error('No fue posible cerrar la caja')
       setModalCierre(false)
       setObsCierre('')
+      // Queda a la vista lo que se acaba de cerrar, para revisarlo e imprimirlo
+      setCierreAbierto(respuesta.data.id)
       await cargarResumen()
     } catch (err) {
       setError(getErrorMessage(err) || 'Error al cerrar la caja')
@@ -666,15 +723,6 @@ export default function ColectaPage() {
       setCargandoLibreta(false)
     }
   }
-
-  // Se imprime cuando la libreta ya esta montada, y se quita al terminar
-  useEffect(() => {
-    // Ya no imprime solo: se muestra la hoja y la persona decide (16/11)
-    if (!libreta) return
-    const limpiar = () => setLibreta(null)
-    window.addEventListener('afterprint', limpiar, { once: true })
-    return () => window.removeEventListener('afterprint', limpiar)
-  }, [libreta])
 
   /** Acuerdos suspendidos: son los unicos que admiten un reintegro */
   const suspendidos = useMemo(
@@ -805,8 +853,8 @@ export default function ColectaPage() {
             <Card className="border-emerald-200 bg-emerald-50/50 p-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 {detalleRecibo}
-                {/* Primero la ventana con el recibo; desde alli se imprime (16/11) */}
-                <Button variant="outline" onClick={() => setVentanaRecibo(true)}>
+                {/* Primero la hoja en pantalla; desde alli se imprime (16/11) */}
+                <Button variant="outline" onClick={() => setImprimiendoRecibo(true)}>
                   <Printer className="h-4 w-4" />
                   Imprimir recibo
                 </Button>
@@ -823,14 +871,16 @@ export default function ColectaPage() {
         <PrintableLibretaAhorro
           libreta={libreta.datos}
           modo={libreta.modo}
-          vistaPrevia
           onCerrarVistaPrevia={() => setLibreta(null)}
         />
       )}
       <HistorialRapidoModal consulta={historial} onClose={() => setHistorial(null)} />
 
-      {/* Resumen del cobro recien registrado, para revisarlo antes de seguir.
-          No sale en la impresion: lo que se imprime es la tarjeta del recibo */}
+      {imprimiendoRecibo && recibo && (
+        <PrintableReciboColecta recibo={recibo} conceptos={conceptosRecibo} onCerrar={() => setImprimiendoRecibo(false)} />
+      )}
+
+      {/* Resumen del cobro recien registrado, para revisarlo antes de seguir */}
       {ventanaRecibo && recibo && (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm print:hidden"
@@ -857,7 +907,7 @@ export default function ColectaPage() {
             </div>
             <div className="overflow-y-auto bg-emerald-50/50 px-6 py-5">{detalleRecibo}</div>
             <div className="flex flex-wrap justify-end gap-2 border-t border-neutral-200 px-6 py-4">
-              <Button variant="outline" onClick={() => window.print()}>
+              <Button variant="outline" onClick={() => setImprimiendoRecibo(true)}>
                 <Printer className="h-4 w-4" />
                 Imprimir recibo
               </Button>
@@ -882,8 +932,27 @@ export default function ColectaPage() {
         <div className="flex flex-wrap items-center gap-3">
           {tasa !== null && (
             <div className="rounded-xl border border-neutral-200 bg-white px-4 py-2">
-              <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">Tasa</p>
+              <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">
+                Tasa del día · préstamos
+              </p>
               <p className="text-sm font-semibold text-neutral-900">{money(tasa, 4)} Bs/USD</p>
+            </div>
+          )}
+          {tasaSemanal && (
+            <div
+              className={`rounded-xl border px-4 py-2 ${
+                tasaSemanal.configurada ? 'border-neutral-200 bg-white' : 'border-amber-200 bg-amber-50'
+              }`}
+            >
+              <p className="text-xs font-medium uppercase tracking-wide text-neutral-500">
+                Tasa de la semana · ahorro, funeraria y salud
+              </p>
+              <p className="text-sm font-semibold text-neutral-900">
+                {money(tasaSemanal.tasa, 4)} Bs/USD
+                {!tasaSemanal.configurada && (
+                  <span className="ml-1.5 font-medium text-amber-700">sin cargar: se usa la del día</span>
+                )}
+              </p>
             </div>
           )}
           <div className="rounded-xl border border-neutral-200 bg-white px-4 py-2">
@@ -916,9 +985,23 @@ export default function ColectaPage() {
               </p>
             </div>
           )}
+          {puedeReversar && (
+            <Button variant="outline" onClick={() => setModalReverso(true)}>
+              <Undo2 className="h-4 w-4" />
+              Reversar un cobro
+            </Button>
+          )}
           <Button variant="outline" onClick={() => setModalConciliacion(true)}>
             <Scale className="h-4 w-4" />
-            Conciliación
+            Cuadrar caja
+          </Button>
+          <Button variant="outline" onClick={() => setModalCierres(true)}>
+            <FolderSearch className="h-4 w-4" />
+            Ver cierres
+          </Button>
+          <Button variant="outline" onClick={() => navegar('/colecta/reportes?vista=dia')}>
+            <CalendarDays className="h-4 w-4" />
+            Recibido por día
           </Button>
           <Button
             variant="outline"
@@ -936,7 +1019,7 @@ export default function ColectaPage() {
         </div>
       </div>
 
-      {/* PESTANAS: cobrar y lo cobrado hoy (con reverso) conviven en la misma pantalla */}
+      {/* PESTANAS: cobrar y lo cobrado hoy conviven en la misma pantalla */}
       <div className="flex gap-2 border-b border-neutral-200">
         {[
           { id: 'cobrar' as const, label: 'Cobrar', icon: SearchIcon },
@@ -950,10 +1033,7 @@ export default function ColectaPage() {
           return (
             <button
               key={item.id}
-              onClick={() => {
-                setPestana(item.id)
-                setReversoDeSocio(false)
-              }}
+              onClick={() => setPestana(item.id)}
               className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition ${
                 activa
                   ? 'border-primary-600 text-primary-700'
@@ -991,15 +1071,7 @@ export default function ColectaPage() {
       </div>
 
       {pestana === 'movimientos' && (
-        <MovimientosDelDia
-          socio={reversoDeSocio ? socio : null}
-          onVerTodos={() => setReversoDeSocio(false)}
-          onCambio={() => {
-            void cargarResumen()
-            // El socio en pantalla vuelve a como estaba antes del cobro
-            if (socio) void refrescarSocio(socio)
-          }}
-        />
+        <MovimientosDelDia version={resumenDia?.cantidad ?? 0} />
       )}
 
       {/* Disposicion clasica: todo el socio a la vez, como el sistema actual.
@@ -1037,10 +1109,8 @@ export default function ColectaPage() {
           totalBs={totalBs}
           onLibreta={(modo) => void imprimirLibreta(modo)}
           imprimiendoLibreta={cargandoLibreta}
-          onReverso={() => {
-            setReversoDeSocio(true)
-            setPestana('movimientos')
-          }}
+          onReverso={() => setModalReverso(true)}
+          puedeReversar={puedeReversar}
           // El mismo carrito de abonos que usa la disposicion nueva (03/12)
           abonoPrestamo={(p) => lineas[claveCobrable(p)]?.monto_usd ?? ''}
           onAbonoPrestamo={(p, valor) =>
@@ -1052,6 +1122,7 @@ export default function ColectaPage() {
             })
           }
           totalPrestamos={totalVoluntario}
+          interesPrestamos={interesVoluntario}
           onCobrar={() => void cobrar()}
           cobrando={cobrando}
           puedeCobrar={puedeCobrar && !!paquete && !calculandoPaquete}
@@ -1251,7 +1322,7 @@ export default function ColectaPage() {
                   <SituacionSocio
                     servicios={socio.servicios ?? []}
                     semanaActualTexto={semanaActualTexto}
-                    tasa={tasa}
+                    tasa={tasaSemanal?.tasa ?? null}
                   />
                 </OpcionesColecta>
 
@@ -1583,6 +1654,7 @@ export default function ColectaPage() {
                         const clave = claveCobrable(prestamo)
                         const linea = lineas[clave]
                         const marcado = Boolean(linea)
+                        const cobro = cobroDeAbono(prestamo, linea?.monto_usd)
 
                         return (
                           <div
@@ -1702,7 +1774,7 @@ export default function ColectaPage() {
                                   {prestamo.monto_sugerido_usd != null && (
                                     <button
                                       type="button"
-                                      onClick={() => cambiarMonto(prestamo, String(prestamo.monto_sugerido_usd))}
+                                      onClick={() => cambiarMonto(prestamo, String(capitalDeCuota(prestamo)))}
                                       className="rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-700 hover:bg-neutral-50"
                                       title="Capital de la cuota más el interés corrido hasta hoy"
                                     >
@@ -1732,7 +1804,7 @@ export default function ColectaPage() {
                                           <button
                                             key={n}
                                             type="button"
-                                            onClick={() => cambiarMonto(prestamo, String(total))}
+                                            onClick={() => cambiarMonto(prestamo, String(redondear(total - (prestamo.interes_a_cobrar_usd ?? 0))))}
                                             className="rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs text-neutral-700 hover:bg-neutral-50"
                                           >
                                             {n} cuotas ${money(total)}
@@ -1740,7 +1812,7 @@ export default function ColectaPage() {
                                         )
                                       })}
                                   <label className="text-xs font-medium text-neutral-600">
-                                    <span className="mb-1 block">Abono USD (u otro monto)</span>
+                                    <span className="mb-1 block">Abono a capital USD (u otro monto)</span>
                                     <input
                                       type="number"
                                       step="0.01"
@@ -1751,7 +1823,9 @@ export default function ColectaPage() {
                                     />
                                   </label>
                                   <div className="pb-2 text-xs tabular-nums text-neutral-500">
-                                    = {money((parseFloat(linea!.monto_usd) || 0) * (tasa ?? 0))} Bs
+                                    {cobro.interes > 0 &&
+                                      `+ interés $${money(cobro.interes)} = $${money(cobro.total)} `}
+                                    = {money(cobro.total * (tasa ?? 0))} Bs
                                   </div>
                                 </div>
                               )}
@@ -1825,7 +1899,9 @@ export default function ColectaPage() {
                   </p>
                   <p className="mt-1 text-lg text-neutral-600">{money(totalBs)} Bs</p>
                   <p className="mt-1 text-xs text-neutral-500">
-                    {cantidadLineas} concepto(s) · {semanas} semana(s) · tasa {money(tasa ?? 0, 4)}
+                    {cantidadLineas} concepto(s) · {semanas} semana(s) · tasa de la semana{' '}
+                    {money(tasaSemanal?.tasa ?? 0, 4)}
+                    {totalVoluntario > 0 && ` · préstamos a ${money(tasa ?? 0, 4)}`}
                   </p>
 
                   {/*
@@ -1880,7 +1956,10 @@ export default function ColectaPage() {
                             ${money(totalVoluntario)}
                           </span>
                         </div>
-                        <p className="mt-0.5 text-xs text-neutral-500">Abono voluntario</p>
+                        <p className="mt-0.5 text-xs text-neutral-500">
+                          Abono voluntario
+                          {interesVoluntario > 0 && ` · incluye $${money(interesVoluntario)} de interés`}
+                        </p>
                       </div>
                     )}
 
@@ -1955,12 +2034,36 @@ export default function ColectaPage() {
         }}
       />
 
+      <CierresCaja
+        open={modalCierres}
+        onClose={() => setModalCierres(false)}
+        onAbrir={setCierreAbierto}
+        version={versionCierres}
+      />
+      {/* Va después de la lista: se abre encima y al cerrarlo se vuelve a ella */}
+      <ConciliacionCaja
+        open={cierreAbierto !== null}
+        cierreId={cierreAbierto}
+        onClose={() => setCierreAbierto(null)}
+        onCambio={() => setVersionCierres((v) => v + 1)}
+      />
+
+      <ReversoCobro
+        open={modalReverso}
+        onClose={() => setModalReverso(false)}
+        onReversado={() => {
+          void cargarResumen()
+          // El socio en pantalla vuelve a como estaba antes del cobro
+          if (socio) void refrescarSocio(socio)
+        }}
+      />
+
       {/* MODAL: CIERRE DE CAJA */}
       {modalCierre && previoCierre && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
           <Card
             padding="none"
-            className="flex max-h-[calc(100vh-2rem)] w-full max-w-lg flex-col overflow-hidden border-neutral-200"
+            className="flex max-h-[calc(100vh-2rem)] w-full max-w-4xl flex-col overflow-hidden border-neutral-200"
           >
             <div className="flex items-start justify-between gap-3 border-b border-neutral-200 px-6 py-4">
               <div>
@@ -1996,6 +2099,11 @@ export default function ColectaPage() {
                     usd: previoCierre.totales.salud_usd,
                     bs: previoCierre.totales.salud_bs,
                   },
+                  {
+                    label: 'Préstamos',
+                    usd: previoCierre.totales.prestamos_usd,
+                    bs: previoCierre.totales.prestamos_bs,
+                  },
                 ].map((fila) => (
                   <div
                     key={fila.label}
@@ -2003,8 +2111,8 @@ export default function ColectaPage() {
                   >
                     <span className="text-sm text-neutral-700">{fila.label}</span>
                     <span className="text-sm font-medium text-neutral-900">
-                      ${money(fila.usd)} <span className="text-neutral-400">·</span>{' '}
-                      {money(fila.bs)} Bs
+                      Bs {money(fila.bs)}
+                      <span className="ml-1.5 text-xs text-emerald-600">${money(fila.usd)}</span>
                     </span>
                   </div>
                 ))}
@@ -2013,12 +2121,18 @@ export default function ColectaPage() {
               <div className="flex items-center justify-between rounded-lg border-2 border-primary-200 bg-primary-50 px-4 py-3">
                 <span className="text-sm font-semibold text-primary-900">Total general</span>
                 <span className="text-lg font-bold text-primary-900">
-                  ${money(previoCierre.totales.total_usd)}
+                  Bs {money(previoCierre.totales.total_bs)}
+                  <span className="ml-2 text-sm font-medium text-emerald-600">
+                    ${money(previoCierre.totales.total_usd)}
+                  </span>
                 </span>
               </div>
-              <p className="text-right text-sm text-neutral-600">
-                {money(previoCierre.totales.total_bs)} Bs
-              </p>
+
+              {cobrosPorCerrar ? (
+                <ListadoCobros movimientos={cobrosPorCerrar} />
+              ) : (
+                <p className="text-center text-sm text-neutral-500">Cargando los cobros...</p>
+              )}
 
               <label className="block text-sm font-medium text-neutral-700">
                 <span className="mb-1.5 block">Observaciones del cierre</span>
@@ -2034,8 +2148,8 @@ export default function ColectaPage() {
               <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
                 <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
                 <p>
-                  El cierre no se puede deshacer. Las colectas siguientes contaran para el proximo
-                  cierre.
+                  Los cobros de un cierre ya no se reversan. El dinero contado y las observaciones sí se
+                  pueden corregir después, en «Ver cierres».
                 </p>
               </div>
             </div>
@@ -2054,7 +2168,7 @@ export default function ColectaPage() {
                 disabled={cerrando}
               >
                 <Scale className="h-4 w-4" />
-                Conciliación e impresión
+                Cuadrar caja e imprimir
               </Button>
               <Button onClick={() => void confirmarCierre()} disabled={cerrando}>
                 {cerrando ? (

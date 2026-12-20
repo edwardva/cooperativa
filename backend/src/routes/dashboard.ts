@@ -19,9 +19,9 @@ router.use(authenticate);
 /**
  * GET /api/dashboard/estadisticas
  * Obtener estadísticas generales del dashboard
- * Acceso: Todos los usuarios autenticados
+ * Permiso: dashboard:read (el consultor no ve los totales de la cooperativa)
  */
-router.get('/estadisticas', obtenerEstadisticasDashboard);
+router.get('/estadisticas', authorize('dashboard', 'read'), obtenerEstadisticasDashboard);
 
 /**
  * GET /api/dashboard/indicadores?meses=12
@@ -32,8 +32,8 @@ router.get('/indicadores', authorize('dashboard', 'read'), obtenerIndicadores);
 /**
  * GET /api/dashboard/actividad-reciente
  * Obtener actividad reciente del sistema
- * Acceso: Todos los usuarios autenticados
+ * Permiso: dashboard:read (el consultor no ve los totales de la cooperativa)
  */
-router.get('/actividad-reciente', obtenerActividadReciente);
+router.get('/actividad-reciente', authorize('dashboard', 'read'), obtenerActividadReciente);
 
 export default router;

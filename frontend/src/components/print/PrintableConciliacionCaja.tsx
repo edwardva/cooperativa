@@ -26,11 +26,9 @@ const nombreMedio: Record<string, string> = {
  */
 export const PrintableConciliacionCaja = ({
   datos,
-  observaciones,
   onCerrar,
 }: {
   datos: Conciliacion
-  observaciones?: string
   onCerrar: () => void
 }) => {
   useEffect(() => {
@@ -38,6 +36,8 @@ export const PrintableConciliacionCaja = ({
     return () => document.body.classList.remove('print-portal-active')
   }, [])
 
+  const cierre = datos.cierre
+  const titulo = cierre ? `Cierre de caja #${cierre.id}` : 'Cuadre de caja (conciliación)'
   const desde = new Date(datos.desde)
   const periodo =
     desde.getTime() > 0
@@ -46,7 +46,7 @@ export const PrintableConciliacionCaja = ({
 
   return createPortal(
     <div className="conciliacion-print-host">
-      <MarcoVistaPrevia activa titulo="Conciliación de caja" onCerrar={onCerrar}>
+      <MarcoVistaPrevia activa titulo={titulo} onCerrar={onCerrar}>
         <style>{`
           @media print {
             @page { margin: 12mm; }
@@ -64,13 +64,13 @@ export const PrintableConciliacionCaja = ({
         `}</style>
 
         <EncabezadoImpresion
-          titulo="Conciliación de caja"
+          titulo={titulo}
           subtitulo={periodo}
           detalles={
             <>
               <div>Cajero: {datos.cajero}</div>
               <div>Operaciones: {datos.cantidad_transacciones}</div>
-              <div>Tasa del día: {bs(datos.tasa)} Bs/USD</div>
+              <div>Tasa: {bs(datos.tasa)} Bs/USD</div>
             </>
           }
         />
@@ -104,7 +104,7 @@ export const PrintableConciliacionCaja = ({
           </tfoot>
         </table>
 
-        <div className="conciliacion-seccion">Ingresos en físico</div>
+        <div className="conciliacion-seccion">Dinero contado</div>
         <table className="conciliacion-tabla">
           <thead>
             <tr>
@@ -151,7 +151,7 @@ export const PrintableConciliacionCaja = ({
           </tbody>
           <tfoot>
             <tr>
-              <td colSpan={2}>Total en físico</td>
+              <td colSpan={2}>Total contado</td>
               <td className="num">{bs(datos.total_fisico_bs)} Bs</td>
             </tr>
             <tr>
@@ -167,11 +167,62 @@ export const PrintableConciliacionCaja = ({
           </tfoot>
         </table>
 
-        {observaciones && (
+        {cierre?.observaciones && (
           <p style={{ marginTop: 12 }}>
-            <strong>Observaciones:</strong> {observaciones}
+            <strong>Observaciones:</strong> {cierre.observaciones}
           </p>
         )}
+
+        {cierre && cierre.cambios.length > 0 && (
+          <>
+            <div className="conciliacion-seccion">Cambios después de cerrar</div>
+            <table className="conciliacion-tabla">
+              <tbody>
+                {cierre.cambios.map((c) => (
+                  <tr key={c.id}>
+                    <td>{new Date(c.fecha).toLocaleString('es-VE')}</td>
+                    <td>{c.usuario}</td>
+                    <td>{c.detalle}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
+
+        <div className="conciliacion-seccion">Cobros</div>
+        <table className="conciliacion-tabla">
+          <thead>
+            <tr>
+              <th>Fecha y hora</th>
+              <th>N°</th>
+              <th>Exp.</th>
+              <th>Socio</th>
+              <th>Conceptos (Bs)</th>
+              <th className="num">Bs</th>
+              <th className="num">USD</th>
+            </tr>
+          </thead>
+          <tbody>
+            {datos.movimientos.map((m) => (
+              <tr key={m.id}>
+                <td>{new Date(m.fecha).toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' })}</td>
+                <td>{m.id}</td>
+                <td>{m.socio.codigo_socio}</td>
+                <td>{m.socio.nombre}</td>
+                <td>{m.conceptos.map((c) => `${c.concepto} ${bs(c.bs)}`).join(' · ')}</td>
+                {m.reversada ? (
+                  <td colSpan={2} className="num">Reversado</td>
+                ) : (
+                  <>
+                    <td className="num">{bs(m.total_bs)}</td>
+                    <td className="num">{bs(m.total_usd)}</td>
+                  </>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
 
         <div className="conciliacion-firmas">
           <div>Cajero</div>

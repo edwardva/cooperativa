@@ -14,7 +14,7 @@
 //   con N detalles, y cada detalle impacta su servicio.
 
 import type { Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
+import { Prisma, type IngresoConciliacion } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
@@ -22,15 +22,18 @@ import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '.
 import { exigirReversoDelDia } from '../utils/reversoDelDia';
 import { normalizarCedula } from '../utils/cedula';
 import { distribuirAbono } from '../utils/amortizacion';
-import { resolverTasa } from '../services/tasaCambioService';
+import { resolverTasa, resolverTasaSemanal } from '../services/tasaCambioService';
 import { tramosPorAno } from '../utils/archivoFuneraria';
 import {
+  NOMBRE_MEDIO,
   MEDIOS_CONCILIACION,
   desgloseDeColectas,
   ingresosAbiertos,
   monedaDelMedio,
   totalizarFisico,
 } from '../services/conciliacionCajaService';
+import { movimientosDeCaja, recalcularCierre } from '../services/cierreCajaService';
+import { cierreAccesible, exigirJustificacion, MODULO_AUDITORIA_CIERRE } from './cierreCajaController';
 import {
   diferenciaSemanas,
   esAnterior,
@@ -48,6 +51,7 @@ import {
 } from '../services/coberturaService';
 import {
   armarPaquete,
+  repartirBs,
   resumirServicio,
   semanasParaPonerseAlDia,
   semanasMinimasSocioNuevo,
@@ -64,7 +68,7 @@ import {
   ajustarGarantias,
   sincronizarCuotas,
 } from '../services/abonosPrestamoService';
-import { ponerInteresAlDia, saldosAlDia } from '../services/interesPrestamoService';
+import { ponerInteresAlDia, saldosAlDia, usaInteresDiario } from '../services/interesPrestamoService';
 import { idsSociosPorTexto } from '../services/busquedaSociosService';
 import { fechaDia, hoyDia, textoDia } from '../utils/fechaDia';
 import { nombreEnMayusculas } from '../utils/reportes';
@@ -73,6 +77,7 @@ import {
   enviarAvisoReversoEnSegundoPlano,
   enviarDetalleColectaEnSegundoPlano,
 } from '../services/correoService';
+import { totalesPorDia } from '../services/totalesPorDiaService';
 
 /** Búsqueda por nombre en la caja */
 const MINIMO_LETRAS_NOMBRE = 3;
@@ -197,7 +202,10 @@ const cerrarCajaSchema = z.object({
 // ============================================
 
 /**
- * Tasa vigente para cobrar, más la semana de colecta si hay una activa.
+ * Tasa del DÍA, más la semana de colecta si hay una activa.
+ *
+ * En Colecta sólo se usa para los préstamos (y la conciliación): ahorro,
+ * funeraria y salud van con la tasa de la semana, `resolverTasaSemanal` (17/12).
  *
  * Manda la tasa del día de Parámetros (la que se sincroniza con el BCV). La
  * cooperativa lo pidió el 15/12: la semana de colecta heredaba la tasa de la
@@ -226,6 +234,31 @@ async function obtenerTasaActual(): Promise<{ tasa: number; semanaId: number | n
 }
 
 const redondear = (valor: number): number => Math.round(valor * 100) / 100;
+
+type DetalleCobro = z.infer<typeof registrarColectaSchema>['detalles'][number];
+
+/**
+ * Bs de los renglones semanales, con el mismo reparto del cálculo previo: lo que
+ * se cobra es, al céntimo, lo que vio el cajero. El ahorro que trae sus Bs
+ * exactos cuenta con su parte obligatoria, que es la que entra en el reparto.
+ * Los reintegros y los préstamos no son del paquete: se redondean solos.
+ */
+function bsDeRenglonesSemanales(
+  detalles: DetalleCobro[],
+  ahorroObligatorioUsd: number,
+  tasa: number
+): Map<DetalleCobro, number> {
+  const semanales = detalles.filter((d) => d.servicio !== 'prestamo' && !d.es_reintegro);
+  const bs = repartirBs(
+    semanales.map((d) =>
+      d.servicio === 'ahorro' && (d.monto_bs ?? 0) > 0
+        ? Math.min(redondear(ahorroObligatorioUsd), redondear(d.monto_usd))
+        : redondear(d.monto_usd)
+    ),
+    tasa
+  );
+  return new Map(semanales.map((d, i) => [d, bs[i]!]));
+}
 
 /**
  * Acuerdos vigentes del socio con su situación ya calculada.
@@ -311,8 +344,9 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
       throw new BadRequestError('Indique una cédula, un número de expediente o un nombre');
     }
 
-    const [{ tasa }, tarifas, codigoCuentaAhorro] = await Promise.all([
+    const [{ tasa }, semanal, tarifas, codigoCuentaAhorro] = await Promise.all([
       obtenerTasaActual(),
+      resolverTasaSemanal(),
       obtenerTarifas(),
       tipoCuentaAhorroObligatorio(),
     ]);
@@ -462,6 +496,9 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
         data: {
           encontrados: [],
           tasa,
+          tasa_semanal: semanal.tasa,
+          tasa_semanal_configurada: semanal.configurada,
+          tasa_semanal_actualizada_el: semanal.actualizada_el,
           asambleas: [],
           tarifas,
           semana_actual: actual,
@@ -657,6 +694,11 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
         const cuotaHoy = redondear(
           Math.min(Number(p.cuota_semanal_usd), Number(p.saldo_capital_usd)) + interesHoy + Number(p.saldo_mora_usd)
         );
+        // Lo que se suma al monto que escribe el cajero (17/12): ese monto va al
+        // capital y el interés corrido se cobra encima. Los préstamos viejos, con
+        // el interés de todo el plazo prefijado, no: ahí el saldo de interés no
+        // es lo que toca pagar hoy.
+        const interesACobrar = usaInteresDiario(p) ? redondear(interesHoy + Number(p.saldo_mora_usd)) : 0;
         const abonado = abonosPorPrestamo.get(p.id);
 
         return {
@@ -678,6 +720,7 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
           saldo_bs: saldoBs,
           saldo_capital_usd: Number(p.saldo_capital_usd),
           saldo_interes_usd: interesHoy,
+          interes_a_cobrar_usd: interesACobrar,
           saldo_mora_usd: Number(p.saldo_mora_usd),
 
           fecha_desembolso: p.fecha_desembolso,
@@ -747,7 +790,7 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
         semanas: Math.max(pendientes, semanasMinimas, 1),
         acuerdos,
         tarifas,
-        tasa,
+        tasa: semanal.tasa,
         cuentaAhorroId: cuentaAhorro?.referencia_id ?? null,
       });
 
@@ -891,7 +934,11 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
       data: {
         encontrados,
         truncado,
+        // Del día: préstamos. De la semana: ahorro, funeraria y salud (17/12)
         tasa,
+        tasa_semanal: semanal.tasa,
+        tasa_semanal_configurada: semanal.configurada,
+        tasa_semanal_actualizada_el: semanal.actualizada_el,
         asambleas,
         // Tarifas de SÓLO LECTURA: la pantalla las muestra, no las edita (req. 2)
         tarifas,
@@ -936,7 +983,7 @@ export const calcularPaquete = async (req: Request, res: Response): Promise<void
     const { socio_id, semanas, ahorro_adicional_usd, ahorro_adicional_bs } = validacion.data;
 
     const [{ tasa }, tarifas, codigoCuenta] = await Promise.all([
-      obtenerTasaActual(),
+      resolverTasaSemanal(),
       obtenerTarifas(),
       tipoCuentaAhorroObligatorio(),
     ]);
@@ -1014,7 +1061,14 @@ export const registrarColecta = async (req: Request, res: Response): Promise<voi
     }
 
     const datos = validacion.data;
-    const [{ tasa, semanaId }, tarifas] = await Promise.all([obtenerTasaActual(), obtenerTarifas()]);
+    const [{ tasa: tasaDia, semanaId }, { tasa: tasaSemanal }, tarifas] = await Promise.all([
+      obtenerTasaActual(),
+      resolverTasaSemanal(),
+      obtenerTarifas(),
+    ]);
+    // Los préstamos van a la tasa del día; ahorro, funeraria y salud, a la que
+    // la cooperativa fija cada semana (17/12)
+    const tasaDe = (servicio: string): number => (servicio === 'prestamo' ? tasaDia : tasaSemanal);
     const actual = semanaActual();
 
     const socio = await prisma.socio.findUnique({ where: { id: datos.socio_id } });
@@ -1099,11 +1153,15 @@ export const registrarColecta = async (req: Request, res: Response): Promise<voi
 
       // Se valida TODO antes de escribir nada
       const preparados = [];
+      const bsDelPaquete = bsDeRenglonesSemanales(datos.detalles, tarifas.ahorro_usd * datos.semanas, tasaSemanal);
       for (const detalle of datos.detalles) {
+        const tasa = tasaDe(detalle.servicio);
         // El ahorro puede venir en bolívares exactos (el adicional se escribe
         // en Bs): entonces los Bs mandan y los dólares salen de ellos
         const enBs = detalle.servicio === 'ahorro' && (detalle.monto_bs ?? 0) > 0;
-        const montoBs = enBs ? redondear(detalle.monto_bs!) : redondear(detalle.monto_usd * tasa);
+        const montoBs = enBs
+          ? redondear(detalle.monto_bs!)
+          : (bsDelPaquete.get(detalle) ?? redondear(redondear(detalle.monto_usd) * tasa));
         const montoUsd = enBs ? redondear(montoBs / tasa) : redondear(detalle.monto_usd);
 
         if (detalle.servicio === 'ahorro') {
@@ -1167,7 +1225,9 @@ export const registrarColecta = async (req: Request, res: Response): Promise<voi
           caja_id: req.user!.cajaId ?? null,
           monto_total_usd: totalUsd,
           monto_total_bs: totalBs,
-          tasa_cambio: tasa,
+          // La de la semana si cobró algo semanal. Con préstamos en el mismo
+          // cobro, la tasa de cada abono queda en el abono.
+          tasa_cambio: datos.detalles.some((d) => d.servicio !== 'prestamo') ? tasaSemanal : tasaDia,
           // Tarifas congeladas: cambiarlas mañana no altera lo ya cobrado
           tarifa_ahorro_usd: tarifas.ahorro_usd,
           tarifa_funeraria_usd: tarifas.funeraria_usd,
@@ -1183,6 +1243,7 @@ export const registrarColecta = async (req: Request, res: Response): Promise<voi
       // el reverso devuelva la cobertura exacta sin tener que adivinarla.
       for (const item of preparados) {
         const { detalle, montoUsd, montoBs } = item;
+        const tasa = tasaDe(detalle.servicio);
 
         let datosDetalle: {
           semanas: number | null;
@@ -1670,6 +1731,9 @@ export const cerrarCaja = async (req: Request, res: Response): Promise<void> => 
           tasa_conciliacion: fisico ? tasa : null,
           usuario_id: req.user!.userId,
           caja_id: req.user!.cajaId ?? null,
+          // El mismo instante hasta el que se sumó: un cobro que entre mientras
+          // se cierra queda para el próximo cierre, no en el aire entre los dos
+          fecha_cierre: resumen.hasta,
           fecha_inicio_operacion: resumen.desde,
           fecha_fin_operacion: resumen.hasta,
           total_ahorro_usd: resumen.totales.ahorro_usd,
@@ -1731,7 +1795,10 @@ export const obtenerConciliacion = async (req: Request, res: Response): Promise<
       ingresosAbiertos(prisma, usuarioId),
       prisma.usuario.findUnique({ where: { id: usuarioId }, select: { username: true, nombre_completo: true } }),
     ]);
-    const sistema = await desgloseDeColectas(prisma, resumen.colecta_ids);
+    const [sistema, movimientos] = await Promise.all([
+      desgloseDeColectas(prisma, resumen.colecta_ids),
+      movimientosDeCaja(prisma, usuarioId, resumen.desde, resumen.hasta),
+    ]);
     const fisico = totalizarFisico(ingresos, tasa);
 
     res.json({
@@ -1745,6 +1812,7 @@ export const obtenerConciliacion = async (req: Request, res: Response): Promise<
         sistema,
         total_sistema_usd: resumen.totales.total_usd,
         total_sistema_bs: resumen.totales.total_bs,
+        movimientos,
         ingresos: ingresos.map((i) => ({ ...i, monto: Number(i.monto) })),
         fisico_por_medio: fisico.por_medio,
         total_fisico_bs: fisico.total_bs,
@@ -1757,31 +1825,77 @@ export const obtenerConciliacion = async (req: Request, res: Response): Promise<
   }
 };
 
-/** El renglón tiene que ser del cajero y de una caja todavía abierta */
+/**
+ * El renglón tiene que ser de la caja abierta del cajero o de un cierre que
+ * pueda corregir: desde el 19/12 lo contado se corrige también después de cerrar.
+ */
 async function ingresoEditable(req: Request) {
   const id = parseInt(String(req.params.id), 10);
   if (isNaN(id)) throw new BadRequestError('ID inválido');
   const ingreso = await prisma.ingresoConciliacion.findUnique({ where: { id } });
-  if (!ingreso || ingreso.usuario_id !== req.user!.userId) throw new NotFoundError('Renglón no encontrado');
-  if (ingreso.cierre_id !== null) throw new ConflictError('Ese renglón ya quedó en un cierre de caja y no se modifica');
+  if (!ingreso) throw new NotFoundError('Renglón no encontrado');
+  if (ingreso.cierre_id !== null) await cierreAccesible(req, ingreso.cierre_id);
+  else if (ingreso.usuario_id !== req.user!.userId) throw new NotFoundError('Renglón no encontrado');
   return ingreso;
 }
 
-/** POST /api/colecta/conciliacion/ingresos */
+/** "Efectivo bolívares Bs 1.500,00 — justificación", para el historial del cierre */
+const describirIngreso = (i: IngresoConciliacion): string =>
+  `${NOMBRE_MEDIO[i.medio as keyof typeof NOMBRE_MEDIO] ?? i.medio} ${i.moneda === 'USD' ? '$' : 'Bs'} ` +
+  Number(i.monto).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) +
+  (i.referencia ? ` · Ref. ${i.referencia}` : '') +
+  (i.justificacion ? ` — ${i.justificacion}` : '');
+
+/** Si el renglón es de un cierre ya hecho: rehace su diferencia y deja quién lo cambió */
+async function anotarEnCierre(
+  tx: Prisma.TransactionClient,
+  req: Request,
+  accion: 'CREATE' | 'UPDATE' | 'DELETE',
+  antes: IngresoConciliacion | null,
+  despues: IngresoConciliacion | null
+): Promise<void> {
+  const cierreId = (despues ?? antes)!.cierre_id;
+  if (cierreId === null) return;
+  await recalcularCierre(tx, cierreId);
+  const detalle =
+    accion === 'CREATE'
+      ? `Agregó ${describirIngreso(despues!)}`
+      : accion === 'DELETE'
+        ? `Quitó ${describirIngreso(antes!)}`
+        : `Cambió ${describirIngreso(antes!)} por ${describirIngreso(despues!)}`;
+  await registrarAuditoria(tx, {
+    req,
+    accion,
+    modulo: MODULO_AUDITORIA_CIERRE,
+    registro_id: cierreId,
+    antes,
+    despues: { detalle, renglon: despues },
+  });
+}
+
+/** POST /api/colecta/conciliacion/ingresos — con `cierre_id`, en un cierre ya hecho */
 export const crearIngresoConciliacion = async (req: Request, res: Response): Promise<void> => {
   try {
-    const v = ingresoConciliacionSchema.safeParse(req.body);
+    const v = ingresoConciliacionSchema.extend({ cierre_id: z.number().int().positive().optional().nullable() }).safeParse(req.body);
     if (!v.success) throw new BadRequestError(v.error.errors[0]?.message ?? 'Datos inválidos');
-    const ingreso = await prisma.ingresoConciliacion.create({
-      data: {
-        usuario_id: req.user!.userId,
-        caja_id: req.user!.cajaId ?? null,
-        medio: v.data.medio,
-        moneda: monedaDelMedio(v.data.medio, v.data.moneda),
-        monto: redondear(v.data.monto),
-        referencia: v.data.referencia || null,
-        justificacion: v.data.justificacion || null,
-      },
+    const cierre = v.data.cierre_id ? await cierreAccesible(req, v.data.cierre_id) : null;
+    if (cierre) exigirJustificacion(v.data.justificacion);
+    const ingreso = await prisma.$transaction(async (tx) => {
+      const creado = await tx.ingresoConciliacion.create({
+        data: {
+          // El dinero es de la caja que se cerró, aunque lo anote la supervisora
+          usuario_id: cierre?.usuario_id ?? req.user!.userId,
+          caja_id: cierre ? cierre.caja_id : (req.user!.cajaId ?? null),
+          cierre_id: cierre?.id ?? null,
+          medio: v.data.medio,
+          moneda: monedaDelMedio(v.data.medio, v.data.moneda),
+          monto: redondear(v.data.monto),
+          referencia: v.data.referencia || null,
+          justificacion: v.data.justificacion || null,
+        },
+      });
+      await anotarEnCierre(tx, req, 'CREATE', null, creado);
+      return creado;
     });
     res.status(201).json({ success: true, data: { ...ingreso, monto: Number(ingreso.monto) } });
   } catch (error) {
@@ -1795,15 +1909,20 @@ export const actualizarIngresoConciliacion = async (req: Request, res: Response)
     const previo = await ingresoEditable(req);
     const v = ingresoConciliacionSchema.safeParse(req.body);
     if (!v.success) throw new BadRequestError(v.error.errors[0]?.message ?? 'Datos inválidos');
-    const ingreso = await prisma.ingresoConciliacion.update({
-      where: { id: previo.id },
-      data: {
-        medio: v.data.medio,
-        moneda: monedaDelMedio(v.data.medio, v.data.moneda),
-        monto: redondear(v.data.monto),
-        referencia: v.data.referencia || null,
-        justificacion: v.data.justificacion || null,
-      },
+    if (previo.cierre_id !== null) exigirJustificacion(v.data.justificacion);
+    const ingreso = await prisma.$transaction(async (tx) => {
+      const cambiado = await tx.ingresoConciliacion.update({
+        where: { id: previo.id },
+        data: {
+          medio: v.data.medio,
+          moneda: monedaDelMedio(v.data.medio, v.data.moneda),
+          monto: redondear(v.data.monto),
+          referencia: v.data.referencia || null,
+          justificacion: v.data.justificacion || null,
+        },
+      });
+      await anotarEnCierre(tx, req, 'UPDATE', previo, cambiado);
+      return cambiado;
     });
     res.json({ success: true, data: { ...ingreso, monto: Number(ingreso.monto) } });
   } catch (error) {
@@ -1815,26 +1934,13 @@ export const actualizarIngresoConciliacion = async (req: Request, res: Response)
 export const eliminarIngresoConciliacion = async (req: Request, res: Response): Promise<void> => {
   try {
     const previo = await ingresoEditable(req);
-    await prisma.ingresoConciliacion.delete({ where: { id: previo.id } });
+    await prisma.$transaction(async (tx) => {
+      const quitado = await tx.ingresoConciliacion.delete({ where: { id: previo.id } });
+      await anotarEnCierre(tx, req, 'DELETE', quitado, null);
+    });
     res.json({ success: true, data: { id: previo.id } });
   } catch (error) {
     responderError(res, error, 'Error al quitar el renglón');
-  }
-};
-
-/** GET /api/colecta/cierres — historial */
-export const listarCierresCaja = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const soloMios = String(req.query.solo_mios ?? 'true') === 'true';
-    const cierres = await prisma.cierreCaja.findMany({
-      where: soloMios ? { usuario_id: req.user!.userId } : {},
-      orderBy: { fecha_cierre: 'desc' },
-      take: 50,
-      include: { usuario: { select: { username: true, nombre_completo: true } } },
-    });
-    res.json({ success: true, data: cierres });
-  } catch (error) {
-    responderError(res, error, 'Error al listar los cierres de caja');
   }
 };
 
@@ -1961,6 +2067,9 @@ export const reversarColecta = async (req: Request, res: Response): Promise<void
               reversado_por: req.user!.userId,
             },
           });
+
+          // La tasa del abono, no la de la colecta: esa puede ser la de la semana
+          const tasa = Number(abono.tasa_cambio);
 
           // Se devuelve cada saldo a lo que era: capital, interés y mora
           const capital = redondear(
@@ -2165,7 +2274,7 @@ function rangoFechas(req: Request): { desde: Date; hasta: Date } {
 }
 
 /**
- * GET /api/colecta/reportes/por-servicio?desde=&hasta=&servicio=&solo_mias=
+ * GET /api/colecta/reportes/por-servicio?desde=&hasta=&servicio=&solo_mias=&solo_totales=
  *
  * Equivale a los reportes "Colecta Ahorro / Funeraria / Salud / Prestamos"
  * del sistema viejo, en UN endpoint con filtro de servicio. Verificado contra
@@ -2181,6 +2290,8 @@ export const reportePorServicio = async (req: Request, res: Response): Promise<v
   try {
     const { desde, hasta } = rangoFechas(req);
     const servicio = req.query.servicio ? String(req.query.servicio) : undefined;
+    // El desglose por día de un mes no necesita los miles de renglones
+    const soloTotales = String(req.query.solo_totales ?? 'false') === 'true';
     const soloMias = String(req.query.solo_mias ?? 'false') === 'true';
     const ubicacionId = req.query.ubicacion_id ? Number(req.query.ubicacion_id) : undefined;
     const canal = req.query.canal ? String(req.query.canal) : undefined;
@@ -2323,7 +2434,8 @@ export const reportePorServicio = async (req: Request, res: Response): Promise<v
         : [],
       fueraDeColecta && incluye('prestamo')
         ? prisma.abonoPrestamo.findMany({
-            where: { fecha_abono: { gte: desde, lte: hasta }, colecta_id: null, reversado: false, ...filtroUsuario },
+            // El reintegro del Fondo no entra por caja: no es dinero recibido
+            where: { fecha_abono: { gte: desde, lte: hasta }, colecta_id: null, fondo_grupo_id: null, reversado: false, ...filtroUsuario },
             include: {
               prestamo: {
                 select: {
@@ -2475,7 +2587,8 @@ export const reportePorServicio = async (req: Request, res: Response): Promise<v
       data: {
         desde,
         hasta,
-        filas,
+        filas: soloTotales ? [] : filas,
+        por_dia: totalesPorDia(filas),
         por_sector,
         reversados,
         desembolsos: desembolsos.map((p) => ({
@@ -2624,7 +2737,7 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
             },
           }),
           prisma.abonoPrestamo.findMany({
-            where: { fecha_abono: { gte: desde, lte: hasta }, colecta_id: null, ...filtroCajaAbonos, ...filtroUsuario },
+            where: { fecha_abono: { gte: desde, lte: hasta }, colecta_id: null, fondo_grupo_id: null, ...filtroCajaAbonos, ...filtroUsuario },
             orderBy: { fecha_abono: 'asc' },
             include: {
               prestamo: { select: { numero_prestamo: true, socio: { select: { codigo_socio: true, nombre: true, apellido: true } } } },
@@ -3150,7 +3263,7 @@ export const previoPagoMasivoFeria = async (req: Request, res: Response): Promis
 
     const ubicacion = await prisma.ubicacion.findUnique({ where: { id: v.data.ubicacion_id } });
     if (!ubicacion) throw new NotFoundError('Ubicación no encontrada');
-    const [{ tasa }, tarifas] = await Promise.all([obtenerTasaActual(), obtenerTarifas()]);
+    const [{ tasa }, tarifas] = await Promise.all([resolverTasaSemanal(), obtenerTarifas()]);
     const previa = await previaPagoMasivo(prisma, { ubicacionId: ubicacion.id, hasta, tarifas, actual });
 
     res.json({
@@ -3183,7 +3296,11 @@ export const registrarPagoMasivoFeria = async (req: Request, res: Response): Pro
 
     const ubicacion = await prisma.ubicacion.findUnique({ where: { id: d.ubicacion_id } });
     if (!ubicacion) throw new NotFoundError('Ubicación no encontrada');
-    const [{ tasa, semanaId }, tarifas] = await Promise.all([obtenerTasaActual(), obtenerTarifas()]);
+    const [{ semanaId }, { tasa }, tarifas] = await Promise.all([
+      obtenerTasaActual(),
+      resolverTasaSemanal(),
+      obtenerTarifas(),
+    ]);
     const concepto = `Pago masivo ${ubicacion.codigo} ${ubicacion.nombre} hasta ${formatearPeriodo(hasta)} · Doc. ${d.documento}`;
 
     const resultado = await prisma.$transaction(

@@ -502,6 +502,7 @@ export const listarTodosTiposCuenta = async (_req: Request, res: Response): Prom
         codigo: true,
         nombre: true,
         descripcion: true,
+        moneda: true,
         estado: true,
         created_at: true,
         _count: {

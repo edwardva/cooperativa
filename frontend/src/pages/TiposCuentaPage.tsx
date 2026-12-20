@@ -1,28 +1,27 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { PrintableListado } from '../components/print/PrintableListado';
-import { Edit2, Trash2, Save, X, Plus, Wallet, Loader2 } from 'lucide-react';
+import { Modal } from '../components/ui/Modal';
+import { Edit2, Power, PowerOff, Save, X, Plus, Wallet, Loader2 } from 'lucide-react';
 import * as ahorroService from '../services/ahorroService';
+import type { TipoCuentaAhorro } from '../services/ahorroService';
+import { getErrorMessage } from '../services/api';
+import { usePermissions } from '../store/authStore';
 import { formatearFechaCorta } from '../utils/formatters';
 
-interface TipoCuentaAhorro {
-  id: number;
-  codigo: string;
-  nombre: string;
-  descripcion?: string | null;
-  /** Moneda en que se lleva el ahorro: a la vista en bolivares, divisas en dolares */
-  moneda: 'bs' | 'usd';
-  estado: boolean;
-  _count?: {
-    cuentas: number;
-  };
-  created_at?: string;
-}
+const NUEVO = { codigo: '', nombre: '', descripcion: '', moneda: 'bs' as 'bs' | 'usd' };
 
 export const TiposCuentaPage = () => {
+  const { hasPermission } = usePermissions();
+  const puedeEditar = hasPermission('tipos_cuenta', 'update');
+  const puedeDesactivar = hasPermission('tipos_cuenta', 'delete');
+  const [modalNuevo, setModalNuevo] = useState(false);
+  const [nuevo, setNuevo] = useState(NUEVO);
+  const [errorNuevo, setErrorNuevo] = useState<string | null>(null);
+  const [guardando, setGuardando] = useState(false);
   // Toda impresion pasa por la vista previa (pedido de la cooperativa, 16/11)
   const [vistaPrevia, setVistaPrevia] = useState(false)
   const [busqueda, setBusqueda] = useState('');
@@ -32,26 +31,18 @@ export const TiposCuentaPage = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Cargar tipos de cuenta desde API
-  useEffect(() => {
-    const cargarTipos = async () => {
-      setLoading(true);
+  const cargarTipos = useCallback(async () => {
+    try {
+      // Todos, también los inactivos, con cuántas cuentas tiene cada uno
+      setTiposCuenta((await ahorroService.obtenerTodosTiposCuenta()).data);
       setError(null);
-      try {
-        // Usar endpoint que trae TODOS los tipos (incluyendo inactivos con conteo)
-        const response = await ahorroService.obtenerTodosTiposCuenta();
-        if (response.success) {
-          setTiposCuenta(response.data as TipoCuentaAhorro[]);
-        }
-      } catch (err: any) {
-        console.error('Error al cargar tipos:', err);
-        setError('Error al cargar tipos de cuenta');
-      } finally {
-        setLoading(false);
-      }
-    };
-    void cargarTipos();
+    } catch (err) {
+      setError(getErrorMessage(err) || 'Error al cargar tipos de cuenta');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+  useEffect(() => void cargarTipos(), [cargarTipos]);
 
   const tiposCuentaFiltrados = tiposCuenta.filter((tipo) =>
     tipo.nombre.toLowerCase().includes(busqueda.toLowerCase()) ||
@@ -84,29 +75,55 @@ export const TiposCuentaPage = () => {
     setFormData({});
   };
 
-  const handleGuardar = (id: number) => {
-    // TODO: Implementar llamada a API (PUT /api/tipos-cuenta/:id)
-    console.log('Guardar tipo de cuenta', id, formData);
-    setEditando(null);
-    setFormData({});
-  };
-
-  const handleEliminar = (tipo: TipoCuentaAhorro) => {
-    // Verificar que no tenga cuentas asociadas
-    if (tipo._count && tipo._count.cuentas > 0) {
-      alert(`No se puede eliminar el tipo de cuenta "${tipo.nombre}" porque tiene ${tipo._count.cuentas} cuentas asociadas`);
+  const handleGuardar = async (id: number) => {
+    if (!formData.nombre?.trim()) {
+      window.alert('Escriba el nombre');
       return;
     }
-
-    if (window.confirm(`¿Está seguro de desactivar el tipo de cuenta "${tipo.nombre}"?`)) {
-      // TODO: Implementar llamada a API (DELETE /api/tipos-cuenta/:id)
-      console.log('Desactivar tipo de cuenta', tipo.id);
+    try {
+      await ahorroService.actualizarTipoCuenta(id, {
+        nombre: formData.nombre.trim(),
+        descripcion: formData.descripcion?.trim() || null,
+      });
+      handleCancelar();
+      await cargarTipos();
+    } catch (err) {
+      window.alert(getErrorMessage(err) || 'No se pudo guardar');
     }
   };
 
-  const handleCrear = () => {
-    // TODO: Implementar modal de creación
-    console.log('Crear nuevo tipo de cuenta');
+  const cambiarEstado = async (tipo: TipoCuentaAhorro) => {
+    if (!window.confirm(`¿${tipo.estado ? 'Desactivar' : 'Activar'} el tipo de cuenta "${tipo.nombre}"?`)) return;
+    try {
+      if (tipo.estado) await ahorroService.desactivarTipoCuenta(tipo.id);
+      else await ahorroService.actualizarTipoCuenta(tipo.id, { estado: true });
+      await cargarTipos();
+    } catch (err) {
+      window.alert(getErrorMessage(err) || 'No se pudo cambiar el estado');
+    }
+  };
+
+  const guardarNuevo = async () => {
+    setErrorNuevo(null);
+    if (!nuevo.codigo.trim() || !nuevo.nombre.trim()) {
+      setErrorNuevo('Escriba el código y el nombre');
+      return;
+    }
+    setGuardando(true);
+    try {
+      await ahorroService.crearTipoCuenta({
+        codigo: nuevo.codigo.trim(),
+        nombre: nuevo.nombre.trim(),
+        descripcion: nuevo.descripcion.trim() || null,
+        moneda: nuevo.moneda,
+      });
+      setModalNuevo(false);
+      await cargarTipos();
+    } catch (err) {
+      setErrorNuevo(getErrorMessage(err) || 'No se pudo guardar');
+    } finally {
+      setGuardando(false);
+    }
   };
 
   const handleInputChange = (field: keyof TipoCuentaAhorro, value: string) => {
@@ -149,10 +166,19 @@ export const TiposCuentaPage = () => {
             <Wallet className="w-4 h-4" />
             Imprimir listado
           </Button>
-          <Button onClick={handleCrear} className="flex items-center gap-2">
-            <Plus className="w-4 h-4" />
-            Nuevo Tipo de Cuenta
-          </Button>
+          {hasPermission('tipos_cuenta', 'create') && (
+            <Button
+              onClick={() => {
+                setNuevo(NUEVO);
+                setErrorNuevo(null);
+                setModalNuevo(true);
+              }}
+              className="flex items-center gap-2"
+            >
+              <Plus className="w-4 h-4" />
+              Nuevo Tipo de Cuenta
+            </Button>
+          )}
         </div>
       </div>
 
@@ -286,7 +312,7 @@ export const TiposCuentaPage = () => {
                     {editando === tipo.id ? (
                       <div className="flex items-center justify-end gap-2">
                         <Button
-                          onClick={() => handleGuardar(tipo.id)}
+                          onClick={() => void handleGuardar(tipo.id)}
                           size="sm"
                           className="flex items-center gap-1"
                         >
@@ -305,21 +331,35 @@ export const TiposCuentaPage = () => {
                       </div>
                     ) : (
                       <div className="flex items-center justify-end gap-2">
-                        <button
-                          onClick={() => handleEditar(tipo)}
-                          className="text-blue-600 hover:text-blue-900 transition-colors"
-                          title="Editar"
-                        >
-                          <Edit2 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleEliminar(tipo)}
-                          className="text-red-600 hover:text-red-900 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                          title="Desactivar"
-                          disabled={tipo._count && tipo._count.cuentas > 0}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {puedeEditar && (
+                          <button
+                            onClick={() => handleEditar(tipo)}
+                            className="text-blue-600 hover:text-blue-900 transition-colors"
+                            title="Editar"
+                            aria-label={`Editar ${tipo.nombre}`}
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                        )}
+                        {(tipo.estado ? puedeDesactivar : puedeEditar) && (
+                          <button
+                            onClick={() => void cambiarEstado(tipo)}
+                            className={`transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                              tipo.estado ? 'text-red-600 hover:text-red-900' : 'text-green-600 hover:text-green-900'
+                            }`}
+                            title={
+                              !tipo.estado
+                                ? 'Activar'
+                                : (tipo._count?.cuentas ?? 0) > 0
+                                  ? 'Tiene cuentas asociadas'
+                                  : 'Desactivar'
+                            }
+                            aria-label={`${tipo.estado ? 'Desactivar' : 'Activar'} ${tipo.nombre}`}
+                            disabled={tipo.estado && (tipo._count?.cuentas ?? 0) > 0}
+                          >
+                            {tipo.estado ? <PowerOff className="w-4 h-4" /> : <Power className="w-4 h-4" />}
+                          </button>
+                        )}
                       </div>
                     )}
                   </td>
@@ -356,6 +396,41 @@ export const TiposCuentaPage = () => {
           </div>
         </div>
       </Card>
+
+      <Modal
+        open={modalNuevo}
+        onClose={() => setModalNuevo(false)}
+        title="Nuevo tipo de cuenta"
+        size="sm"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setModalNuevo(false)} disabled={guardando}>
+              Cancelar
+            </Button>
+            <Button onClick={() => void guardarNuevo()} disabled={guardando}>
+              {guardando ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Guardar'}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          {errorNuevo && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{errorNuevo}</p>}
+          <Input label="Código" maxLength={10} value={nuevo.codigo} onChange={(e) => setNuevo({ ...nuevo, codigo: e.target.value })} />
+          <Input label="Nombre" maxLength={100} value={nuevo.nombre} onChange={(e) => setNuevo({ ...nuevo, nombre: e.target.value })} />
+          <Input label="Descripción" value={nuevo.descripcion} onChange={(e) => setNuevo({ ...nuevo, descripcion: e.target.value })} />
+          <label className="block text-sm font-medium text-gray-700">
+            Moneda (no se puede cambiar después)
+            <select
+              value={nuevo.moneda}
+              onChange={(e) => setNuevo({ ...nuevo, moneda: e.target.value as 'bs' | 'usd' })}
+              className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="bs">Bolívares</option>
+              <option value="usd">Dólares</option>
+            </select>
+          </label>
+        </div>
+      </Modal>
     </div>
   );
 };

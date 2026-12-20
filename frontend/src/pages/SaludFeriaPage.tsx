@@ -25,6 +25,10 @@ import { esReversableHoy } from '../utils/reversoDelDia'
 import { Badge } from '../components/ui/Badge'
 import { Drawer } from '../components/ui/Drawer'
 import { PrintableListado } from '../components/print/PrintableListado'
+import { BotonImprimirListado, type HojaListado } from '../components/print/BotonImprimirListado'
+import { FiltroFechas } from '../components/ui/FiltroFechas'
+import { todasLasPaginas } from '../utils/todasLasPaginas'
+import { textoRango } from '../utils/rangoFechas'
 import { PagoMasivoSalud } from '../components/salud/PagoMasivoSalud'
 import { getErrorMessage } from '../services/api'
 import { usePermissions } from '../store/authStore'
@@ -80,6 +84,15 @@ const badgeEstadoFeria = (estado: string) => {
   return <Badge variant="neutral">Sin trabajadores</Badge>
 }
 
+const parametrosPagos = (f: Record<'feria_id' | 'estado' | 'referencia' | 'trabajador' | 'desde' | 'hasta', string>) => ({
+  feria_id: f.feria_id ? Number(f.feria_id) : undefined,
+  estado: f.estado || undefined,
+  referencia: f.referencia.trim() || undefined,
+  trabajador: f.trabajador.trim() || undefined,
+  desde: f.desde || undefined,
+  hasta: f.hasta || undefined,
+})
+
 export default function SaludFeriaPage() {
   // Toda impresion pasa por la vista previa (pedido de la cooperativa, 16/11)
   const [vistaPrevia, setVistaPrevia] = useState(false)
@@ -126,7 +139,7 @@ export default function SaludFeriaPage() {
   const [cargandoPendientes, setCargandoPendientes] = useState(false)
 
   // --- Historial ---
-  const [filtros, setFiltros] = useState({ feria_id: '', estado: '', referencia: '', trabajador: '' })
+  const [filtros, setFiltros] = useState({ feria_id: '', estado: '', referencia: '', trabajador: '', desde: '', hasta: '' })
   const [filtrosAplicados, setFiltrosAplicados] = useState(filtros)
   const [pagos, setPagos] = useState<PagoResumen[]>([])
   const [totalPagos, setTotalPagos] = useState(0)
@@ -221,18 +234,49 @@ export default function SaludFeriaPage() {
     if (pestana === 'pendientes') void cargarPendientes()
   }, [pestana, cargarPendientes])
 
+  /** Todos los pagos del filtro, no sólo la página que se ve */
+  const prepararPagos = async (): Promise<HojaListado> => {
+    const todos = await todasLasPaginas((page) =>
+      saludFeriaService.listarPagos({ ...parametrosPagos(filtrosAplicados), page, limit: 100 })
+    )
+    const vigentes = todos.filter((p) => p.estado === 'vigente')
+    const recibido = (moneda: 'BS' | 'USD') =>
+      vigentes.filter((p) => p.moneda === moneda).reduce((t, p) => t + Number(p.monto_recibido), 0)
+    const feria = ferias.find((f) => String(f.id) === filtrosAplicados.feria_id)
+    return {
+      titulo: 'Pagos de salud por feria',
+      subtitulo: `Pagos: ${textoRango(filtrosAplicados)}`,
+      filtros: [
+        { label: 'Fechas', value: textoRango(filtrosAplicados) },
+        { label: 'Feria', value: feria ? nombreFeria(feria) : 'Todas' },
+        ...(filtrosAplicados.estado ? [{ label: 'Estado', value: filtrosAplicados.estado }] : []),
+        ...(filtrosAplicados.referencia.trim() ? [{ label: 'Referencia', value: filtrosAplicados.referencia.trim() }] : []),
+        ...(filtrosAplicados.trabajador.trim() ? [{ label: 'Trabajador', value: filtrosAplicados.trabajador.trim() }] : []),
+      ],
+      resumenes: [
+        { label: 'Pagos vigentes', value: String(vigentes.length) },
+        { label: 'Recibido en Bs', value: money(recibido('BS')) },
+        { label: 'Recibido en $', value: money(recibido('USD')) },
+      ],
+      columnas: ['Fecha', 'Feria', 'Periodo', 'Trabajadores', 'Esperado', 'Recibido', 'Referencia', 'Estado'],
+      filas: todos.map((p) => [
+        dia(p.fecha_pago),
+        nombreFeria(p.feria),
+        p.etiqueta_periodos,
+        String(p.cantidad_trabajadores),
+        `$${money(p.monto_esperado_usd)}`,
+        `${p.moneda === 'USD' ? '$' : 'Bs '}${money(p.monto_recibido)}`,
+        p.referencia ?? '—',
+        p.estado === 'vigente' ? 'Vigente' : 'Anulado',
+      ]),
+    }
+  }
+
   const cargarPagos = useCallback(async () => {
     const pedido = ++pedidoPagos.current
     setCargandoPagos(true)
     try {
-      const r = await saludFeriaService.listarPagos({
-        feria_id: filtrosAplicados.feria_id ? Number(filtrosAplicados.feria_id) : undefined,
-        estado: filtrosAplicados.estado || undefined,
-        referencia: filtrosAplicados.referencia.trim() || undefined,
-        trabajador: filtrosAplicados.trabajador.trim() || undefined,
-        page: paginaPagos,
-        limit: 20,
-      })
+      const r = await saludFeriaService.listarPagos({ ...parametrosPagos(filtrosAplicados), page: paginaPagos, limit: 20 })
       if (pedido !== pedidoPagos.current) return
       setPagos(r.data)
       setTotalPagos(r.meta?.total ?? r.data.length)
@@ -748,6 +792,20 @@ export default function SaludFeriaPage() {
                 <Search className="h-4 w-4" />
                 Buscar
               </Button>
+            </div>
+            <div className="mt-4 flex flex-wrap items-end justify-between gap-3">
+              <FiltroFechas
+                etiqueta="Pagado"
+                valor={filtros}
+                permiteTodas
+                onCambiar={(r) => {
+                  const nuevos = { ...filtros, ...r }
+                  setFiltros(nuevos)
+                  setPaginaPagos(1)
+                  setFiltrosAplicados(nuevos)
+                }}
+              />
+              <BotonImprimirListado disabled={totalPagos === 0} preparar={prepararPagos} />
             </div>
           </Card>
 

@@ -280,11 +280,19 @@ const trabajadoresFeria = async (p: Parametros): Promise<Reporte> => {
 // ============================================
 
 const carteraPrestamosReporte = async (p: Parametros): Promise<Reporte> => {
-  const r = await carteraPrestamos(texto(p, 'vista') || 'por_cobrar');
+  const desde = texto(p, 'desde');
+  const hasta = texto(p, 'hasta');
+  for (const dia of [desde, hasta]) {
+    if (dia && !/^\d{4}-\d{2}-\d{2}$/.test(dia)) throw new BadRequestError('Fecha inválida');
+  }
+  const r = await carteraPrestamos(texto(p, 'vista') || 'por_cobrar', { desde, hasta });
+  const enFechas = [desde && `desde ${desde.split('-').reverse().join('/')}`, hasta && `hasta ${hasta.split('-').reverse().join('/')}`]
+    .filter(Boolean)
+    .join(' ');
   return {
     clave: 'cartera-prestamos',
     titulo: REPORTES['cartera-prestamos'],
-    subtitulo: VISTAS_CARTERA[r.vista],
+    subtitulo: [VISTAS_CARTERA[r.vista], enFechas].filter(Boolean).join(' · '),
     columnas: ['Préstamo', 'Expediente', 'Socio', 'Cédula', 'Tipo', 'Otorgado USD', 'Deuda USD', 'Mora USD', 'Cuotas pagadas', 'Cuotas vencidas', 'Estado', 'Desembolso'],
     filas: r.filas.map((f) => [
       f.numero_prestamo,

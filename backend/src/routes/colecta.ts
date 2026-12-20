@@ -15,7 +15,6 @@ import {
   listarColectas,
   previoCierreCaja,
   cerrarCaja,
-  listarCierresCaja,
   obtenerConciliacion,
   crearIngresoConciliacion,
   actualizarIngresoConciliacion,
@@ -26,6 +25,12 @@ import {
   exportarFuneraria,
   asientoContable,
 } from '../controllers/colectaController';
+import {
+  actualizarCierreCaja,
+  cobrosParaReversar,
+  listarCierresCaja,
+  obtenerCierreCaja,
+} from '../controllers/cierreCajaController';
 import { obtenerLibretaAhorro } from '../controllers/libretaController';
 import { historialRapido } from '../controllers/historialColectaController';
 import { authenticate } from '../middleware/authenticate';
@@ -77,6 +82,16 @@ router.get('/masivo-feria', authorize('colecta', 'read'), listarPagosMasivosFeri
 router.post('/masivo-feria', authorize('colecta', 'create'), registrarPagoMasivoFeria);
 
 router.get('/cierres', authorize('colecta', 'read'), listarCierresCaja);
+
+/** GET un cierre hecho, completo · PUT sus observaciones */
+router.get('/cierres/:id', authorize('colecta', 'read'), obtenerCierreCaja);
+router.put('/cierres/:id', authorize('colecta', 'create'), actualizarCierreCaja);
+
+/**
+ * GET /api/colecta/reverso?expediente=
+ * Cobros de hoy de ese socio, para reversar uno
+ */
+router.get('/reverso', authorize('colecta', 'delete'), cobrosParaReversar);
 
 /**
  * GET /api/colecta/reportes/por-servicio?desde=&hasta=&servicio=&solo_mias=

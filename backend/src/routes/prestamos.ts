@@ -14,6 +14,7 @@ import {
   prestamosPorSocio,
   registrarAbono,
   reporteCartera,
+  reporteCobros,
   reversarAbono,
   simularPrestamo,
 } from '../controllers/prestamosController';
@@ -37,6 +38,7 @@ router.get('/simular', authorize('prestamos', 'read'), simularPrestamo);
  * Reemplaza los cuatro listados del sistema viejo
  */
 router.get('/reportes/cartera', authorize('prestamos', 'read'), reporteCartera);
+router.get('/reportes/cobros', authorize('prestamos', 'read'), reporteCobros);
 
 /**
  * GET /api/prestamos/socio/:socioId

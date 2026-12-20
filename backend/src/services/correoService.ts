@@ -83,6 +83,16 @@ export const enviarDetalleColecta = async (colectaId: number): Promise<string | 
     )
     .join('');
 
+  // Los préstamos van a la tasa del día y lo demás a la de la semana (17/12)
+  const abono = await prisma.abonoPrestamo.findFirst({
+    where: { colecta_id: colecta.id },
+    select: { tasa_cambio: true },
+  });
+  const tasaPrestamo =
+    abono && Number(abono.tasa_cambio) !== Number(colecta.tasa_cambio)
+      ? ` (préstamos: ${bs(abono.tasa_cambio)} Bs/USD)`
+      : '';
+
   const fecha = colecta.fecha_colecta.toLocaleString('es-VE');
   const nombre = `${colecta.socio.nombre} ${colecta.socio.apellido}`;
   const html = `
@@ -95,7 +105,7 @@ export const enviarDetalleColecta = async (colectaId: number): Promise<string | 
         <th style="text-align:right">Bs ${bs(colecta.monto_total_bs)}</th>
         <th style="text-align:right;color:#059669">$${bs(colecta.monto_total_usd)}</th></tr></tfoot>
     </table>
-    <p>Tasa del día: ${bs(colecta.tasa_cambio)} Bs/USD. Operación N° ${colecta.id}${
+    <p>Tasa aplicada: ${bs(colecta.tasa_cambio)} Bs/USD${tasaPrestamo}. Operación N° ${colecta.id}${
       colecta.referencia ? ` · Referencia ${esc(colecta.referencia)}` : ''
     }.</p>
     <p>Si no reconoce este pago, comuníquese con la oficina de la cooperativa.</p>`;

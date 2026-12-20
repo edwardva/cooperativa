@@ -3,7 +3,7 @@
  * como se muestra lo que ya mando el backend.
  */
 
-import type { ResumenServicio } from '../../services/colectaService'
+import type { DetalleColecta, ResumenServicio } from '../../services/colectaService'
 
 /**
  * dd/mm/aa (o dd/mm/aaaa) de una fecha.
@@ -76,4 +76,28 @@ export const agruparPorAcuerdo = (servicios: ResumenServicio[]): ServicioAgrupad
   }
 
   return resultado
+}
+
+const NOMBRE_SERVICIO: Record<string, string> = {
+  ahorro: 'Ahorro',
+  funeraria: 'Funeraria',
+  salud: 'Salud',
+  prestamo: 'Préstamo',
+}
+
+/**
+ * Salud se cobra por acuerdo pero se registra un renglón por persona (los
+ * demás en 0): se muestra una sola línea por servicio, con la suma (10/11).
+ */
+export const conceptosDeCobro = (
+  detalles: Pick<DetalleColecta, 'servicio' | 'monto_usd' | 'monto_bs'>[]
+): { nombre: string; usd: number; bs: number }[] => {
+  const lista = new Map<string, { nombre: string; usd: number; bs: number }>()
+  for (const d of detalles) {
+    const previo = lista.get(d.servicio) ?? { nombre: NOMBRE_SERVICIO[d.servicio] ?? d.servicio, usd: 0, bs: 0 }
+    previo.usd += Number(d.monto_usd)
+    previo.bs += Number(d.monto_bs)
+    lista.set(d.servicio, previo)
+  }
+  return [...lista.values()]
 }

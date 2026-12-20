@@ -47,7 +47,8 @@ import { Modal } from '../components/ui/Modal'
 import { SortableHeader } from '../components/ui/SortableHeader'
 import { PrintableListado, seImprimePorPartes } from '../components/print/PrintableListado'
 import { PrintableFichaAcuerdo, type PrintableFichaAcuerdoProps } from '../components/print/PrintableFichaAcuerdo'
-import { EncabezadoImpresion, LOGO_COOPERATIVA, NOMBRE_COOPERATIVA } from '../components/print/EncabezadoImpresion'
+import { EncabezadoImpresion } from '../components/print/EncabezadoImpresion'
+import { BotonImprimirListado, type HojaListado } from '../components/print/BotonImprimirListado'
 import { ModalRevertirConNuevoAcuerdo } from '../components/funeraria/ModalRevertirConNuevoAcuerdo'
 import { ModalImportarDesdeSalud } from '../components/funeraria/ModalImportarDesdeSalud'
 import { ModalTraspasoAcuerdo, type AcuerdoATraspasar } from '../components/traspaso/ModalTraspasoAcuerdo'
@@ -182,7 +183,6 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
 
   // Reporte de suspendidos
   const [generandoReporte, setGenerandoReporte] = useState(false)
-  const [imprimiendoListadoSuspendidos, setImprimiendoListadoSuspendidos] = useState(false)
 
   // ============================================
   // WIZARD: NUEVO ACUERDO
@@ -1369,146 +1369,23 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
     ...(listadoConRetiro ? [f.fecha_retiro ? formatearFecha(f.fecha_retiro) : '—'] : []),
   ])
 
-  const abrirVentanaImpresionListado = (filas: funerariaService.AcuerdoSuspendidoListado[]) => {
-    const ventana = window.open('', '_blank')
-    if (!ventana) return
-
-    const filasHtml = filas
-      .map(
-        (fila, i) => `
-          <tr class="${i % 2 === 1 ? 'par' : ''}">
-            <td>${fila.expediente}</td>
-            <td>${fila.numero_acuerdo}</td>
-            <td>${nombreEnMayusculas(`${fila.apellidos} ${fila.nombres}`)}</td>
-            <td>${fila.cedula}</td>
-            <td>${fila.telefono}</td>
-            <td class="text-center atraso">${fila.semanas_atraso}</td>
-          </tr>
-        `
-      )
-      .join('')
-
-    ventana.document.write(`
-      <html>
-        <head>
-          <title>Socios Suspendidos - Cooperativa el Triunfo</title>
-          <style>
-            * { box-sizing: border-box; }
-            body {
-              margin: 0;
-              padding: 14mm 12mm;
-              font-family: 'Segoe UI', Arial, sans-serif;
-              font-size: 12px;
-              color: #1f2937;
-            }
-            /* Mismo encabezado que el resto de impresiones (EncabezadoImpresion) */
-            header {
-              display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
-              margin-bottom: 16px; border-bottom: 2px solid #d1d5db; padding-bottom: 10px;
-            }
-            header .marca { display: flex; align-items: center; gap: 12px; }
-            header img { height: 48px; width: auto; object-fit: contain; }
-            header .cooperativa { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: #111827; }
-            header .titulo { margin-top: 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.2em; color: #047857; }
-            header .datos { text-align: right; font-size: 10px; color: #6b7280; }
-            table { width: 100%; border-collapse: collapse; }
-            thead th {
-              text-align: left;
-              font-size: 10px;
-              text-transform: uppercase;
-              letter-spacing: 0.04em;
-              color: #6b7280;
-              font-weight: 600;
-              padding: 0 10px 8px;
-              border-bottom: 1.5px solid #1f2937;
-            }
-            tbody td {
-              padding: 7px 10px;
-              vertical-align: top;
-            }
-            tbody tr.par { background: #f8fafc; }
-            .text-center { text-align: center; }
-            .atraso { font-weight: 700; color: #b91c1c; }
-            footer { margin-top: 16px; color: #9ca3af; font-size: 10px; text-align: right; }
-            .barra-vista-previa {
-              display: flex; justify-content: space-between; align-items: center; gap: 12px;
-              margin: -8px 0 20px; padding: 10px 14px; border: 1px solid #e5e7eb; border-radius: 10px;
-              background: #f9fafb; font-size: 13px;
-            }
-            .barra-vista-previa button {
-              font: inherit; cursor: pointer; border-radius: 8px; padding: 6px 14px; margin-left: 6px;
-              border: 1px solid #d1d5db; background: #fff;
-            }
-            .barra-vista-previa button.imprimir { background: #ea580c; border-color: #ea580c; color: #fff; font-weight: 600; }
-            @media print {
-              body { padding: 0; }
-              @page { margin: 14mm 12mm; }
-              .barra-vista-previa { display: none; }
-            }
-          </style>
-        </head>
-        <body>
-          <!-- Vista previa: no se imprime sola, se decide aqui (16/11) -->
-          <div class="barra-vista-previa">
-            <strong>Vista previa de impresión</strong>
-            <span>
-              <button onclick="window.close()">Cerrar</button>
-              <button class="imprimir" onclick="window.print()" autofocus>Imprimir</button>
-            </span>
-          </div>
-          <header>
-            <div class="marca">
-              <img src="${new URL(LOGO_COOPERATIVA, window.location.href).href}" alt="${NOMBRE_COOPERATIVA}" />
-              <div>
-                <div class="cooperativa">${NOMBRE_COOPERATIVA}</div>
-                <div class="titulo">Listado de Socios Suspendidos - Funeraria</div>
-              </div>
-            </div>
-            <div class="datos">
-              <div>Total: ${filas.length}</div>
-              <div>Generado: ${new Date().toLocaleString('es-VE')}</div>
-              <div>Documento generado por el sistema</div>
-            </div>
-          </header>
-          <table>
-            <thead>
-              <tr>
-                <th>N° Expediente</th>
-                <th>N° Acuerdo</th>
-                <th>Nombres y Apellidos</th>
-                <th>Cédula</th>
-                <th>Teléfono</th>
-                <th class="text-center">Semanas de Atraso</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${filasHtml}
-            </tbody>
-          </table>
-          <footer>${filas.length} registro${filas.length === 1 ? '' : 's'}</footer>
-          <script>
-            window.onafterprint = function () { window.close(); };
-          </script>
-        </body>
-      </html>
-    `)
-    ventana.document.close()
-  }
-
-  const imprimirListadoSuspendidos = async () => {
-    setImprimiendoListadoSuspendidos(true)
-    try {
-      const respuesta = await funerariaService.obtenerListadoSuspendidos()
-      if (!respuesta.success) throw new Error('No fue posible generar el listado')
-      if (respuesta.data.length === 0) {
-        window.alert('No hay socios suspendidos para imprimir.')
-        return
-      }
-      abrirVentanaImpresionListado(respuesta.data)
-    } catch (err) {
-      window.alert(getErrorMessage(err))
-    } finally {
-      setImprimiendoListadoSuspendidos(false)
+  const prepararSuspendidos = async (): Promise<HojaListado> => {
+    const respuesta = await funerariaService.obtenerListadoSuspendidos()
+    if (!respuesta.success) throw new Error('No fue posible generar el listado')
+    return {
+      titulo: 'Listado de Socios Suspendidos - Funeraria',
+      subtitulo: `Total: ${respuesta.data.length}`,
+      filtros: [{ label: 'Estado', value: 'Suspendidos' }],
+      columnas: ['N° Expediente', 'N° Acuerdo', 'Nombres y Apellidos', 'Cédula', 'Teléfono', 'Semanas de Atraso'],
+      columnasMayusculas: ['Nombres y Apellidos'],
+      filas: respuesta.data.map((f) => [
+        f.expediente,
+        f.numero_acuerdo,
+        `${f.apellidos} ${f.nombres}`,
+        f.cedula,
+        f.telefono,
+        String(f.semanas_atraso),
+      ]),
     }
   }
 
@@ -2078,15 +1955,7 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
 
               <div className="flex items-center gap-2">
                 {tab === 'suspendido' && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void imprimirListadoSuspendidos()}
-                    isLoading={imprimiendoListadoSuspendidos}
-                  >
-                    <Printer className="h-4 w-4" />
-                    Imprimir Suspendidos
-                  </Button>
+                  <BotonImprimirListado texto="Imprimir Suspendidos" preparar={prepararSuspendidos} />
                 )}
                 <Button
                   variant="outline"

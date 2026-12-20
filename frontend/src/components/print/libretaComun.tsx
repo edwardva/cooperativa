@@ -75,40 +75,25 @@ export const TextoLibreta = ({
   </span>
 )
 
-/** Estilos de la hoja: en la vista previa con su medida real, y al imprimir una por pagina */
+/**
+ * La hoja en pantalla, con su medida real. Al imprimir sale el PDF, no esto: si
+ * imprimen la página desde el menú del navegador sale en blanco, para que no
+ * dañe la libreta escribiendo fuera de su sitio.
+ */
 export const estilosHojaLibreta = (hoja: { ancho: number; alto: number }): string => `
-  @media screen {
-    .libreta-print-host:not(.en-vista-previa) { display: none; }
-    .libreta-print-host.en-vista-previa {
-      color: #000;
-      font-family: Helvetica, Arial, sans-serif;
-    }
-    .libreta-print-host.en-vista-previa .libreta-hoja {
-      position: relative;
-      width: ${hoja.ancho}pt;
-      height: ${hoja.alto}pt;
-      overflow: hidden;
-      outline: 1px dashed #d4d4d4;
-      margin-bottom: 24px;
-    }
+  .libreta-print-host {
+    color: #000;
+    font-family: Helvetica, Arial, sans-serif;
+  }
+  .libreta-hoja {
+    position: relative;
+    width: ${hoja.ancho}pt;
+    height: ${hoja.alto}pt;
+    overflow: hidden;
+    outline: 1px dashed #d4d4d4;
+    margin-bottom: 24px;
   }
   @media print {
-    @page { size: ${hoja.ancho}pt ${hoja.alto}pt; margin: 0; }
-    body > *:not(.libreta-print-host) { display: none !important; }
-    .libreta-print-host {
-      display: block;
-      color: #000;
-      background: #fff;
-      font-family: Helvetica, Arial, sans-serif;
-    }
-    .libreta-hoja {
-      position: relative;
-      width: ${hoja.ancho}pt;
-      height: ${hoja.alto}pt;
-      overflow: hidden;
-      page-break-after: always;
-      break-after: page;
-    }
-    .libreta-hoja:last-child { page-break-after: auto; break-after: auto; }
+    body > * { display: none !important; }
   }
 `

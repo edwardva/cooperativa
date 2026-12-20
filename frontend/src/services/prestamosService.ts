@@ -24,6 +24,8 @@ export interface TipoPrestamo {
   nombre: string
   descripcion?: string | null
   tasa_interes_anual: string | number
+  tasa_interes_mensual?: string | number
+  _count?: { prestamos: number }
   tasa_mora_mensual: string | number
   plazo_maximo_semanas: number
   requiere_fiadores: boolean
@@ -259,6 +261,30 @@ export interface FilaCartera {
   fecha_vencimiento: string
 }
 
+/** Un abono cobrado, con cuánto fue a cada cosa */
+export interface CobroPrestamo {
+  id: number
+  prestamo_id: number
+  fecha: string
+  numero_prestamo: string
+  tipo: string
+  codigo_socio: string
+  cedula: string
+  socio: string
+  colecta_id: number | null
+  /** 'fondo': lo pagó el Fondo de trabajadores y no entró por caja */
+  origen: 'colecta' | 'prestamos' | 'fondo'
+  cajero: string
+  capital_bs: number
+  interes_bs: number
+  mora_bs: number
+  monto_bs: number
+  capital_usd: number
+  interes_usd: number
+  mora_usd: number
+  monto_usd: number
+}
+
 export interface ReporteCartera {
   vista: string
   filas: FilaCartera[]
@@ -302,8 +328,22 @@ export const prestamosPorSocio = async (socioId: number): Promise<Respuesta<Pres
   return response.data
 }
 
-export const obtenerCartera = async (vista: string): Promise<Respuesta<ReporteCartera>> => {
-  const response = await apiClient.get('/prestamos/reportes/cartera', { params: { vista } })
+export const obtenerCartera = async (
+  vista: string,
+  rango: { desde: string; hasta: string }
+): Promise<Respuesta<ReporteCartera>> => {
+  const response = await apiClient.get('/prestamos/reportes/cartera', {
+    params: { vista, desde: rango.desde || undefined, hasta: rango.hasta || undefined },
+  })
+  return response.data
+}
+
+/** Los abonos cobrados entre dos días, de la colecta y de Préstamos */
+export const obtenerCobros = async (rango: {
+  desde: string
+  hasta: string
+}): Promise<Respuesta<{ desde: string; hasta: string; filas: CobroPrestamo[] }>> => {
+  const response = await apiClient.get('/prestamos/reportes/cobros', { params: rango })
   return response.data
 }
 
@@ -385,6 +425,32 @@ export const reversarAbono = async (
 export const obtenerTiposPrestamo = async (): Promise<Respuesta<TipoPrestamo[]>> => {
   const response = await apiClient.get('/tipos-prestamo')
   return response.data
+}
+
+export interface DatosTipoPrestamo {
+  nombre: string
+  descripcion?: string | null
+  tasa_interes_mensual: number
+  tasa_mora_mensual: number
+}
+
+export const crearTipoPrestamo = async (
+  datos: DatosTipoPrestamo & {
+    codigo: string
+    sin_inicial: boolean
+    permite_fiadores: boolean
+    respaldo_divisas: boolean
+  }
+): Promise<Respuesta<TipoPrestamo>> => (await apiClient.post('/tipos-prestamo', datos)).data
+
+export const actualizarTipoPrestamo = async (
+  id: number,
+  datos: Partial<DatosTipoPrestamo> & { estado?: boolean }
+): Promise<Respuesta<TipoPrestamo>> => (await apiClient.put(`/tipos-prestamo/${id}`, datos)).data
+
+/** Lo desactiva; con préstamos asociados el servidor no lo permite */
+export const desactivarTipoPrestamo = async (id: number): Promise<void> => {
+  await apiClient.delete(`/tipos-prestamo/${id}`)
 }
 
 /** Lo que se ve del fiador al agregarlo: datos, cuentas y lo disponible (01/12) */

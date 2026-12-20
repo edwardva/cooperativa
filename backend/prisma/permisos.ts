@@ -48,6 +48,7 @@ export const PERMISOS_POR_ROL: Record<string, Record<string, string[]>> = {
     trabajadores: TODO,
     salud_feria: TODO,
     auditoria: ['read'],
+    consulta_servicios: ['read'],
     impresion: ['create', 'read'],
     reportes: ['read', 'export'],
     parametros: ['read', 'update'],
@@ -79,6 +80,7 @@ export const PERMISOS_POR_ROL: Record<string, Record<string, string[]>> = {
   },
   // Contabilidad de ahorro: ve todo e imprime o exporta, sin cambiar nada
   consulta: {
+    consulta_servicios: ['read'],
     dashboard: ['read'],
     socios: ['read'],
     ahorro: ['read'],
@@ -98,6 +100,11 @@ export const PERMISOS_POR_ROL: Record<string, Record<string, string[]>> = {
     salud_feria: ['read'],
     reportes: ['read', 'export'],
     impresion: ['create', 'read'],
+  },
+  // Oficinas de salud y funeraria (17/12): sólo titular, beneficiarios y
+  // semanas pagadas. No lleva `salud` ni `funeraria`: abrirían los módulos.
+  consultor: {
+    consulta_servicios: ['read'],
   },
   analista: {
     dashboard: ['read'],

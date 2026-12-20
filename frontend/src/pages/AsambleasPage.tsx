@@ -30,6 +30,7 @@ import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { Badge } from '../components/ui/Badge'
 import { PrintableListado } from '../components/print/PrintableListado'
+import { BotonImprimirListado } from '../components/print/BotonImprimirListado'
 import * as asambleasService from '../services/asambleasService'
 import * as sociosService from '../services/sociosService'
 import type {
@@ -468,6 +469,25 @@ export default function AsambleasPage() {
       {/* PESTAÑA: ASAMBLEAS */}
       {pestana === 'asambleas' && (
         <Card padding="none" className="overflow-hidden">
+          <div className="flex justify-end border-b border-neutral-200 p-3">
+            <BotonImprimirListado
+              disabled={cargando || asambleas.length === 0}
+              preparar={() => ({
+                titulo: `Asambleas ${ano}`,
+                subtitulo: 'Asambleas registradas y asistencia',
+                filtros: [{ label: 'Año', value: String(ano) }],
+                resumenes: [{ label: 'Asambleas', value: String(asambleas.length) }],
+                columnas: ['Fecha', 'Asamblea', 'Tipo', 'Feria', 'Asistentes'],
+                filas: asambleas.map((a) => [
+                  formatearFecha(a.fecha),
+                  a.estado ? a.titulo : `${a.titulo} (anulada)`,
+                  a.tipo,
+                  nombreFeria(a.ubicacion),
+                  String(a._count?.asistencias ?? 0),
+                ]),
+              })}
+            />
+          </div>
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-neutral-200">
               <thead className="bg-neutral-50">

@@ -231,6 +231,9 @@ export const listarPagos = async (params: {
   estado?: string
   referencia?: string
   trabajador?: string
+  /** Fecha del pago */
+  desde?: string
+  hasta?: string
   page?: number
   limit?: number
 }): Promise<Respuesta<PagoResumen[]>> => (await apiClient.get('/salud-feria/pagos', { params })).data

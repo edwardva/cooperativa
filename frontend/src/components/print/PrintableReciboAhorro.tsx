@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { MarcoVistaPrevia } from './MarcoVistaPrevia';
-import logo from '@/logoR.png';
+import { EncabezadoImpresion } from './EncabezadoImpresion';
 import { nombreEnMayusculas } from '../../utils/formatters';
 
 export interface PrintableReciboAhorroProps {
@@ -105,21 +105,15 @@ export const PrintableReciboAhorro = (props: PrintableReciboAhorroProps) => {
         }
       `}</style>
 
-      <div className="flex items-start justify-between gap-4 border-b-2 border-neutral-300 pb-3">
-        <div className="flex items-center gap-3">
-          <img src={logo} alt="Cooperativa el Triunfo" className="h-12 w-auto object-contain" />
-          <div>
-            <div className="text-sm font-bold uppercase tracking-wide">Cooperativa el Triunfo, R.L.</div>
-            <div className="mt-1 text-xs font-semibold uppercase tracking-[0.2em] text-emerald-700">
-              Recibo de {tipo === 'deposito' ? 'depósito' : 'retiro'} de ahorro
-            </div>
+      <EncabezadoImpresion
+        titulo={`Recibo de ${tipo === 'deposito' ? 'depósito' : 'retiro'} de ahorro`}
+        detalles={
+          <div className="text-xs text-neutral-900">
+            <div className="font-bold">Recibo N° {String(numero).padStart(6, '0')}</div>
+            <div>{new Date(fecha).toLocaleString('es-VE')}</div>
           </div>
-        </div>
-        <div className="text-right text-xs">
-          <div className="font-bold">Recibo N° {String(numero).padStart(6, '0')}</div>
-          <div>{new Date(fecha).toLocaleString('es-VE')}</div>
-        </div>
-      </div>
+        }
+      />
 
       <table className="recibo-ahorro-tabla mt-4">
         <tbody>

@@ -10,8 +10,6 @@ import {
   ClipboardList,
   UserPlus,
   FileText,
-  ArrowUpRight,
-  ArrowDownRight,
   Sparkles,
   Shield,
   HeartPulse,
@@ -62,22 +60,9 @@ export default function DashboardPage() {
 
   if (!user) return null
 
-  // Formatear números
-  const formatNumber = (num: number): string => {
-    if (num >= 1000000) {
-      return `$${(num / 1000000).toFixed(1)}M`
-    }
-    if (num >= 1000) {
-      return `$${(num / 1000).toFixed(1)}K`
-    }
-    return `$${num.toFixed(0)}`
-  }
-
-  // Calcular cambios (dummy por ahora - en producción se debe guardar histórico)
-  const calcularCambio = (_tipo: string): { change: string; trend: 'up' | 'down' } => {
-    // TODO: Implementar cálculo real con histórico
-    return { change: '+0', trend: 'up' }
-  }
+  const bs = (n: number) => `Bs\u00a0${n.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const usd = (n: number) => `$${n.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const entero = (n: number) => n.toLocaleString('es-VE')
 
   // Estado de carga
   if (loading) {
@@ -111,39 +96,40 @@ export default function DashboardPage() {
     )
   }
 
+  const { socios, prestamos, ahorro, colectas } = estadisticas
   const stats = [
     {
-      title: 'Total Socios',
-      value: estadisticas.socios.total.toLocaleString(),
-      change: `+${estadisticas.socios.nuevos_hoy}`,
-      trend: estadisticas.socios.nuevos_hoy > 0 ? 'up' : 'down' as const,
+      title: 'Socios',
+      value: entero(socios.total),
+      verde: null,
+      detalle: `${entero(socios.activos)} activos · ${entero(socios.nuevos_hoy)} inscritos hoy`,
       icon: Users,
-      color: 'primary' as const
+      color: 'primary' as const,
     },
     {
-      title: 'Préstamos Activos',
-      value: formatNumber(estadisticas.prestamos.monto_total_usd),
-      change: calcularCambio('prestamos').change,
-      trend: calcularCambio('prestamos').trend,
+      title: 'Préstamos por cobrar',
+      value: bs(prestamos.monto_total_bs),
+      verde: usd(prestamos.monto_total_usd),
+      detalle: `${entero(prestamos.total_activos)} vigentes · ${entero(prestamos.en_solicitud)} en solicitud`,
       icon: DollarSign,
-      color: 'secondary' as const
+      color: 'secondary' as const,
     },
     {
-      title: 'Ahorros Total',
-      value: formatNumber(estadisticas.ahorro.total_saldo_usd),
-      change: calcularCambio('ahorro').change,
-      trend: calcularCambio('ahorro').trend,
+      title: 'Ahorro en bolívares',
+      value: bs(ahorro.saldo_cuentas_bs),
+      verde: `${usd(ahorro.saldo_cuentas_usd)} en cuentas en divisas`,
+      detalle: `${entero(ahorro.cuentas_activas)} cuentas activas`,
       icon: Wallet,
-      color: 'accent' as const
+      color: 'accent' as const,
     },
     {
-      title: 'Colectas Hoy',
-      value: estadisticas.colectas.hoy.toString(),
-      change: calcularCambio('colectas').change,
-      trend: calcularCambio('colectas').trend,
+      title: 'Colecta de hoy',
+      value: bs(colectas.hoy_bs),
+      verde: usd(colectas.hoy_usd),
+      detalle: `${entero(colectas.hoy)} cobros hoy · ${entero(colectas.semana)} en 7 días`,
       icon: ClipboardList,
-      color: 'neutral' as const
-    }
+      color: 'neutral' as const,
+    },
   ]
 
   // Accesos directos. Cada uno lleva a la pantalla de su nombre y solo se
@@ -174,7 +160,7 @@ export default function DashboardPage() {
                 ¡Hola, {user.nombre}!
               </h1>
               <p className="mt-3 max-w-xl text-base leading-7 text-neutral-600">
-                Aquí tienes el resumen de hoy para la Cooperativa el Triunfo, con una interfaz más clara y liviana para lectura rápida.
+                Este es el resumen de hoy de la Cooperativa El Triunfo.
               </p>
             </div>
           </div>
@@ -183,19 +169,19 @@ export default function DashboardPage() {
             <div className="min-w-0">
               <p className="text-[10px] uppercase tracking-wide text-neutral-500 sm:text-xs sm:tracking-[0.2em]">Socios</p>
               <p className="mt-2 truncate text-lg font-semibold text-neutral-900 sm:text-2xl">
-                {estadisticas.socios.total.toLocaleString()}
+                {entero(socios.total)}
               </p>
             </div>
             <div className="min-w-0 border-x border-neutral-200 px-2 sm:px-4">
               <p className="text-[10px] uppercase tracking-wide text-neutral-500 sm:text-xs sm:tracking-[0.2em]">Préstamos</p>
               <p className="mt-2 truncate text-lg font-semibold text-neutral-900 sm:text-2xl">
-                {formatNumber(estadisticas.prestamos.monto_total_usd)}
+                {entero(prestamos.total_activos)}
               </p>
             </div>
             <div className="min-w-0">
-              <p className="text-[10px] uppercase tracking-wide text-neutral-500 sm:text-xs sm:tracking-[0.2em]">Hoy</p>
+              <p className="text-[10px] uppercase tracking-wide text-neutral-500 sm:text-xs sm:tracking-[0.2em]">Cobros hoy</p>
               <p className="mt-2 truncate text-lg font-semibold text-secondary-700 sm:text-2xl">
-                {estadisticas.colectas.hoy}
+                {entero(colectas.hoy)}
               </p>
             </div>
           </div>
@@ -216,30 +202,17 @@ export default function DashboardPage() {
           return (
             <Card key={stat.title} hover className="group bg-white/90 backdrop-blur-sm">
               <CardContent>
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <p className="text-sm font-medium text-neutral-600 mb-1">
-                      {stat.title}
-                    </p>
-                    <p className="text-3xl font-bold text-neutral-900 mb-2 font-mono-numbers">
-                      {stat.value}
-                    </p>
-                    <div className="flex items-center gap-1 text-sm">
-                      {stat.trend === 'up' ? (
-                        <ArrowUpRight className="w-4 h-4 text-secondary-600" />
-                      ) : (
-                        <ArrowDownRight className="w-4 h-4 text-error-600" />
-                      )}
-                      <span className={stat.trend === 'up' ? 'text-secondary-600' : 'text-error-600'}>
-                        {stat.change}
-                      </span>
-                      <span className="text-neutral-500 ml-1">vs ayer</span>
-                    </div>
-                  </div>
-                  <div className={`w-12 h-12 rounded-2xl border border-white/70 ${colorClasses[stat.color as keyof typeof colorClasses]} flex items-center justify-center shadow-sm group-hover:scale-110 transition-transform`}>
-                    <Icon className="w-6 h-6" />
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-neutral-600">{stat.title}</p>
+                  <div
+                    className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-2xl border border-white/70 shadow-sm ${colorClasses[stat.color]}`}
+                  >
+                    <Icon className="h-5 w-5" />
                   </div>
                 </div>
+                <p className="mt-2 break-words text-xl font-bold tabular-nums text-neutral-900 2xl:text-2xl">{stat.value}</p>
+                {stat.verde && <p className="text-sm font-medium text-emerald-600">{stat.verde}</p>}
+                <p className="mt-2 text-sm text-neutral-500">{stat.detalle}</p>
               </CardContent>
             </Card>
           )

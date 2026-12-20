@@ -10,7 +10,7 @@
  * se cree nada, que hoy se calcula a mano.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   DollarSign,
@@ -36,6 +36,9 @@ import { FichaFiador } from '../components/prestamos/FichaFiador'
 import { Button } from '../components/ui/Button'
 import { esReversableHoy } from '../utils/reversoDelDia'
 import { Badge } from '../components/ui/Badge'
+import { FiltroFechas } from '../components/ui/FiltroFechas'
+import { CobrosPrestamos } from '../components/prestamos/CobrosPrestamos'
+import { textoRango, type RangoFechas } from '../utils/rangoFechas'
 import { PrintableListado } from '../components/print/PrintableListado'
 import { PrintableLibretaPrestamo } from '../components/print/PrintableLibretaPrestamo'
 import { PrintablePagarePrestamo } from '../components/print/PrintablePagarePrestamo'
@@ -77,6 +80,12 @@ const VISTAS = [
   { id: 'emitidos', label: 'Todos los emitidos' },
 ]
 
+/** Los abonos recibidos, no préstamos: tiene su propia pantalla */
+const VISTA_COBROS = 'cobros'
+
+/** Qué fecha se busca en cada vista */
+const ETIQUETA_FECHA: Record<string, string> = { solicitudes: 'Solicitado', cobrados: 'Terminado de pagar' }
+
 const badgeEstado = (estado: string) => {
   if (estado === 'solicitado') return <Badge variant="warning">En solicitud</Badge>
   if (estado === 'aprobado') return <Badge variant="info">Aprobado</Badge>
@@ -105,6 +114,8 @@ export default function PrestamosPage() {
   const [cargando, setCargando] = useState(true)
   const [error, setError] = useState('')
   const [busqueda, setBusqueda] = useState('')
+  const [fechas, setFechas] = useState<RangoFechas>({ desde: '', hasta: '' })
+  const pedidoCartera = useRef(0)
 
   const [detalle, setDetalle] = useState<PrestamoDetalle | null>(null)
   /** Libreta del prestamo en vista previa: movimientos o encabezado del socio */
@@ -159,17 +170,24 @@ export default function PrestamosPage() {
   const [reversando, setReversando] = useState(false)
 
   const cargar = useCallback(async () => {
+    if (vista === VISTA_COBROS) return
+    // Cambiando rápido de vista o de fecha, sólo vale la última respuesta
+    const pedido = ++pedidoCartera.current
+    const vigente = () => pedido === pedidoCartera.current
     setCargando(true)
     setError('')
     try {
-      const r = await prestamosService.obtenerCartera(vista)
-      if (r.success) setCartera(r.data)
+      const r = await prestamosService.obtenerCartera(vista, fechas)
+      if (r.success && vigente()) setCartera(r.data)
     } catch (err) {
-      setError(getErrorMessage(err) || 'Error al cargar la cartera')
+      if (vigente()) {
+        setCartera(null)
+        setError(getErrorMessage(err) || 'Error al cargar la cartera')
+      }
     } finally {
-      setCargando(false)
+      if (vigente()) setCargando(false)
     }
-  }, [vista])
+  }, [vista, fechas])
 
   useEffect(() => {
     void cargar()
@@ -405,7 +423,7 @@ export default function PrestamosPage() {
     }
   }
 
-  const abrirDetalle = async (fila: FilaCartera) => {
+  const abrirDetalle = async (fila: Pick<FilaCartera, 'id'>) => {
     setCargandoDetalle(true)
     try {
       const r = await prestamosService.obtenerPrestamo(fila.id)
@@ -476,7 +494,16 @@ export default function PrestamosPage() {
     )
   }, [cartera, busqueda])
 
+  // Los totales son los de los préstamos que se están viendo, también al buscar
+  const resumenVisto = {
+    cantidad: filas.length,
+    otorgado: filas.reduce((t, f) => t + f.monto_original_usd, 0),
+    porCobrar: filas.reduce((t, f) => t + f.deuda_total_usd, 0),
+    mora: filas.reduce((t, f) => t + f.saldo_mora_usd, 0),
+  }
+
   const filasImpresion = filas.map((f) => [
+    formatearFecha(f.fecha_desembolso),
     f.numero_prestamo,
     f.codigo_socio,
     f.socio,
@@ -536,10 +563,12 @@ export default function PrestamosPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-3">
-          <Button variant="outline" onClick={() => setVistaPrevia(true)}>
-            <Printer className="h-4 w-4" />
-            Imprimir
-          </Button>
+          {vista !== VISTA_COBROS && (
+            <Button variant="outline" onClick={() => setVistaPrevia(true)}>
+              <Printer className="h-4 w-4" />
+              Imprimir
+            </Button>
+          )}
           {puedeOtorgar && (
             <Button onClick={abrirNuevo}>
               <PlusCircle className="h-4 w-4" />
@@ -550,36 +579,38 @@ export default function PrestamosPage() {
       </div>
 
       {/* RESUMEN DE CARTERA */}
+      {vista !== VISTA_COBROS && (
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
         <Card className="p-5">
           <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Prestamos</p>
-          <p className="mt-2 text-3xl font-bold text-neutral-900">{cartera?.resumen.cantidad ?? 0}</p>
+          <p className="mt-2 text-3xl font-bold text-neutral-900">{resumenVisto.cantidad}</p>
           <p className="mt-1 text-sm text-neutral-500">{VISTAS.find((v) => v.id === vista)?.label}</p>
         </Card>
         <Card className="p-5">
           <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Otorgado</p>
           <p className="mt-2 text-3xl font-bold text-neutral-900">
-            ${money(cartera?.resumen.otorgado_usd)}
+            ${money(resumenVisto.otorgado)}
           </p>
           <p className="mt-1 text-sm text-neutral-500">Capital original</p>
         </Card>
         <Card className="p-5">
           <p className="text-xs font-semibold uppercase tracking-wide text-primary-700">Por cobrar</p>
           <p className="mt-2 text-3xl font-bold text-primary-700">
-            ${money(cartera?.resumen.por_cobrar_usd)}
+            ${money(resumenVisto.porCobrar)}
           </p>
           <p className="mt-1 text-sm text-primary-700">Capital + interes + mora</p>
         </Card>
         <Card className="p-5">
           <p className="text-xs font-semibold uppercase tracking-wide text-rose-600">Mora</p>
-          <p className="mt-2 text-3xl font-bold text-rose-600">${money(cartera?.resumen.mora_usd)}</p>
+          <p className="mt-2 text-3xl font-bold text-rose-600">${money(resumenVisto.mora)}</p>
           <p className="mt-1 text-sm text-rose-700">Acumulada</p>
         </Card>
       </div>
+      )}
 
       {/* FILTRO DE CARTERA */}
       <div className="flex flex-wrap gap-2 border-b border-neutral-200">
-        {VISTAS.map((v) => (
+        {[...VISTAS, { id: VISTA_COBROS, label: 'Cobros por fecha' }].map((v) => (
           <button
             key={v.id}
             onClick={() => setVista(v.id)}
@@ -594,7 +625,17 @@ export default function PrestamosPage() {
         ))}
       </div>
 
-      <Card className="p-4">
+      {vista === VISTA_COBROS ? (
+        <CobrosPrestamos onVerPrestamo={(id) => void abrirDetalle({ id })} />
+      ) : (
+      <>
+      <Card className="space-y-4 p-4">
+        <FiltroFechas
+          etiqueta={ETIQUETA_FECHA[vista] ?? 'Otorgado'}
+          valor={fechas}
+          onCambiar={setFechas}
+          permiteTodas
+        />
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
           <input
@@ -638,7 +679,7 @@ export default function PrestamosPage() {
               ) : filas.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-6 py-12 text-center text-neutral-500">
-                    No hay prestamos en esta vista
+                    {fechas.desde || fechas.hasta ? 'No hay prestamos en estas fechas' : 'No hay prestamos en esta vista'}
                   </td>
                 </tr>
               ) : (
@@ -685,6 +726,9 @@ export default function PrestamosPage() {
         </div>
       </Card>
 
+      </>
+      )}
+
       {pagare && (
         <PrintablePagarePrestamo prestamo={pagare} vistaPrevia onCerrarVistaPrevia={() => setPagare(null)} />
       )}
@@ -693,7 +737,6 @@ export default function PrestamosPage() {
         <PrintableLibretaPrestamo
           prestamo={detalle}
           modo={libretaPrestamo}
-          vistaPrevia
           onCerrarVistaPrevia={() => setLibretaPrestamo(null)}
         />
       )}
@@ -707,17 +750,19 @@ export default function PrestamosPage() {
         subtitulo="Cartera de prestamos"
         filtros={[
           { label: 'Vista', value: VISTAS.find((v) => v.id === vista)?.label ?? vista },
+          { label: ETIQUETA_FECHA[vista] ?? 'Otorgado', value: textoRango(fechas) },
           { label: 'Busqueda', value: busqueda || 'Sin busqueda' },
         ]}
         resumenes={[
           { label: 'Prestamos', value: String(filas.length) },
-          { label: 'Otorgado', value: `$${money(cartera?.resumen.otorgado_usd)}` },
-          { label: 'Por cobrar', value: `$${money(cartera?.resumen.por_cobrar_usd)}` },
-          { label: 'Mora', value: `$${money(cartera?.resumen.mora_usd)}` },
+          { label: 'Otorgado', value: `$${money(resumenVisto.otorgado)}` },
+          { label: 'Por cobrar', value: `$${money(resumenVisto.porCobrar)}` },
+          { label: 'Mora', value: `$${money(resumenVisto.mora)}` },
         ]}
-        columnas={['Prestamo', 'Expediente', 'Socio', 'Tipo', 'Otorgado', 'Deuda', 'Cuotas', 'Vencidas', 'Estado']}
+        columnas={['Fecha', 'Prestamo', 'Expediente', 'Socio', 'Tipo', 'Otorgado', 'Deuda', 'Cuotas', 'Vencidas', 'Estado']}
         columnasMayusculas={['Socio']}
         filas={filasImpresion}
+        totales={['TOTAL', '', '', '', '', money(resumenVisto.otorgado), money(resumenVisto.porCobrar), '', '', '']}
       />
 
       {/* ================= MODAL: NUEVO PRESTAMO ================= */}

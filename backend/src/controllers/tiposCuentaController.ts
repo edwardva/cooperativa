@@ -8,21 +8,25 @@
 import type { Request, Response, NextFunction } from 'express';
 import { prisma } from '../lib/prisma';
 import { z } from 'zod';
+import { registrarAuditoria } from '../services/auditoriaService';
+import { responderInvalido } from '../utils/responderError';
 
 // ============================================
 // SCHEMAS DE VALIDACIÓN
 // ============================================
 
 const crearTipoCuentaSchema = z.object({
-  codigo: z.string().min(1).max(20),
-  nombre: z.string().min(1).max(100),
-  descripcion: z.string().optional(),
+  codigo: z.string().trim().min(1, 'Escriba el código').max(10, 'Hasta 10 caracteres'),
+  nombre: z.string().trim().min(1, 'Escriba el nombre').max(100),
+  descripcion: z.string().trim().optional().nullable(),
+  // Sólo se elige al crearlo: cambiarla después alteraría los saldos guardados
+  moneda: z.enum(['bs', 'usd']).default('bs'),
   estado: z.boolean().default(true),
 });
 
 const actualizarTipoCuentaSchema = z.object({
-  nombre: z.string().min(1).max(100).optional(),
-  descripcion: z.string().optional(),
+  nombre: z.string().trim().min(1, 'Escriba el nombre').max(100).optional(),
+  descripcion: z.string().trim().optional().nullable(),
   estado: z.boolean().optional(),
 });
 
@@ -150,20 +154,14 @@ export const crearTipoCuenta = async (
     const validacion = crearTipoCuentaSchema.safeParse(req.body);
 
     if (!validacion.success) {
-      res.status(400).json({
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Datos inválidos',
-          details: validacion.error.errors,
-        },
-      });
+      responderInvalido(res, validacion.error);
       return;
     }
 
     const tipoCuenta = await prisma.tipoCuentaAhorro.create({
       data: validacion.data,
     });
+    await registrarAuditoria(prisma, { req, accion: 'crear', modulo: 'tipos_cuenta', registro_id: tipoCuenta.id, despues: tipoCuenta });
 
     res.status(201).json({
       success: true,
@@ -211,14 +209,7 @@ export const actualizarTipoCuenta = async (
     const validacion = actualizarTipoCuentaSchema.safeParse(req.body);
 
     if (!validacion.success) {
-      res.status(400).json({
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Datos inválidos',
-          details: validacion.error.errors,
-        },
-      });
+      responderInvalido(res, validacion.error);
       return;
     }
 
@@ -240,6 +231,14 @@ export const actualizarTipoCuenta = async (
     const tipoCuenta = await prisma.tipoCuentaAhorro.update({
       where: { id: parseInt(id, 10) },
       data: validacion.data,
+    });
+    await registrarAuditoria(prisma, {
+      req,
+      accion: 'actualizar',
+      modulo: 'tipos_cuenta',
+      registro_id: tipoCuenta.id,
+      antes: tipoCuentaExistente,
+      despues: tipoCuenta,
     });
 
     res.status(200).json({
@@ -311,6 +310,14 @@ export const eliminarTipoCuenta = async (
     await prisma.tipoCuentaAhorro.update({
       where: { id: parseInt(id, 10) },
       data: { estado: false },
+    });
+    await registrarAuditoria(prisma, {
+      req,
+      accion: 'desactivar',
+      modulo: 'tipos_cuenta',
+      registro_id: tipoCuentaExistente.id,
+      antes: { estado: tipoCuentaExistente.estado },
+      despues: { estado: false },
     });
 
     res.status(200).json({

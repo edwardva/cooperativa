@@ -49,8 +49,9 @@ export default function LoginPage() {
   // Redirigir si ya está autenticado
   useEffect(() => {
     if (isAuthenticated) {
-      const from = (location.state as any)?.from?.pathname || '/dashboard'
-      navigate(from, { replace: true })
+      // Con su búsqueda: al recargar /reportes?reporte=… se perdía cuál era
+      const from = (location.state as any)?.from
+      navigate(from?.pathname ? `${from.pathname}${from.search ?? ''}` : '/dashboard', { replace: true })
     }
   }, [isAuthenticated, navigate, location])
 
