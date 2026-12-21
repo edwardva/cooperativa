@@ -16,15 +16,20 @@ export interface EstadisticasDashboard {
     cuentas_activas: number;
     total_saldo_usd: number;
     total_saldo_bs: number;
+    saldo_cuentas_bs: number;
+    saldo_cuentas_usd: number;
   };
   prestamos: {
     total_activos: number;
+    en_solicitud: number;
     monto_total_usd: number;
     monto_total_bs: number;
   };
   colectas: {
     hoy: number;
     semana: number;
+    hoy_bs: number;
+    hoy_usd: number;
   };
   funeraria: {
     total_acuerdos: number;

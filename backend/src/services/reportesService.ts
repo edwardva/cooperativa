@@ -58,6 +58,18 @@ interface ReporteOpciones {
  * ============================================
  */
 
+/** Los montos como en pantalla: 1.234,50 y no 1234.5 */
+const textoCelda = (celda: unknown): string =>
+  celda === null || celda === undefined
+    ? ''
+    : typeof celda === 'number' && !Number.isInteger(celda)
+      ? celda.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : String(celda);
+
+let logoEnBase64: string | undefined;
+const logoPdf = (): string =>
+  (logoEnBase64 ??= `data:image/png;base64,${fs.readFileSync(LOGO_PATH).toString('base64')}`);
+
 /**
  * Genera un PDF con tabla de datos usando pdfmake.
  */
@@ -69,15 +81,14 @@ export const generarPDFTabla = async (
   const filaEncabezado: TableCell[] = columnas.map((columna) => ({
     text: columna,
     bold: true,
-    color: 'white',
-    fillColor: '#1a56db',
+    fillColor: '#f3f4f6',
     margin: [2, 3, 2, 3],
   }));
 
   const filasDatos: TableCell[][] = datos.map((fila, filaIdx) =>
     fila.map((celda): TableCell => ({
-      text: celda === null || celda === undefined ? '' : String(celda),
-      fillColor: filaIdx % 2 === 0 ? '#f3f4f6' : undefined,
+      text: textoCelda(celda),
+      fillColor: filaIdx % 2 === 1 ? '#f9fafb' : undefined,
       margin: [2, 2, 2, 2],
     }))
   );
@@ -87,16 +98,38 @@ export const generarPDFTabla = async (
     pageMargins: [30, 30, 30, 30],
     defaultStyle: { font: 'Helvetica', fontSize: 9 },
     content: [
-      { text: 'COOPERATIVA EL TRIUNFO, R.L.', fontSize: 15, bold: true, color: '#1a56db', alignment: 'center' },
-      { text: opciones.titulo, fontSize: 12, bold: true, alignment: 'center', margin: [0, 2, 0, 4] },
-      ...(opciones.subtitulo
-        ? [{ text: opciones.subtitulo, fontSize: 10, italics: true, color: '#666666', alignment: 'center', margin: [0, 0, 0, 4] }]
-        : []),
+      // El mismo encabezado de todo lo que se imprime (EncabezadoImpresion en el
+      // frontend): logo, cooperativa y título a la izquierda; fecha a la derecha
       {
-        text: `Fecha de generación: ${(opciones.fecha || new Date()).toLocaleDateString('es-VE')}`,
-        fontSize: 8,
-        color: '#999999',
-        alignment: 'right',
+        columns: [
+          { image: logoPdf(), fit: [100, 36], width: 'auto' },
+          {
+            width: '*',
+            margin: [8, 2, 0, 0],
+            stack: [
+              { text: 'COOPERATIVA EL TRIUNFO, R.L.', fontSize: 11, bold: true, color: '#111827' },
+              { text: opciones.titulo.toUpperCase(), fontSize: 9, bold: true, color: '#047857', characterSpacing: 1, margin: [0, 3, 0, 0] },
+              ...(opciones.subtitulo ? [{ text: opciones.subtitulo, fontSize: 9, color: '#4b5563', margin: [0, 3, 0, 0] }] : []),
+            ],
+          },
+          {
+            width: 'auto',
+            fontSize: 8,
+            color: '#6b7280',
+            alignment: 'right',
+            stack: [`Generado: ${(opciones.fecha || new Date()).toLocaleString('es-VE')}`, 'Documento generado por el sistema'],
+          },
+        ],
+      },
+      {
+        table: { widths: ['*'], body: [['']] },
+        layout: {
+          hLineWidth: (i: number) => (i === 1 ? 1.5 : 0),
+          vLineWidth: () => 0,
+          hLineColor: () => '#d1d5db',
+          paddingTop: () => 0,
+          paddingBottom: () => 4,
+        },
         margin: [0, 0, 0, 10],
       },
       {

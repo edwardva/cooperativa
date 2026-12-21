@@ -104,6 +104,9 @@ export const listarPersonas = async (req: Request, res: Response): Promise<void>
       ? {
           OR: [
             ...(identificacion ? [{ numero_identificacion: { contains: identificacion.toUpperCase() } }] : []),
+            // Por su número de expediente, de ahorrista o de trabajador
+            { socios: { some: { codigo_socio: busqueda } } },
+            { trabajadores: { some: { codigo_trabajador: busqueda } } },
             {
               AND: busqueda.split(/\s+/).map((palabra) => ({
                 OR: [
@@ -123,7 +126,10 @@ export const listarPersonas = async (req: Request, res: Response): Promise<void>
         orderBy: [{ apellidos: 'asc' }, { nombres: 'asc' }],
         skip: (page - 1) * limit,
         take: limit,
-        include: { _count: { select: { socios: true, trabajadores: true } } },
+        include: {
+          _count: { select: { socios: true, trabajadores: true } },
+          socios: { select: { codigo_socio: true }, orderBy: { fecha_inscripcion: 'desc' } },
+        },
       }),
     ]);
 

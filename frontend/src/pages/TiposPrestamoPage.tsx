@@ -1,457 +1,306 @@
-import { useState } from 'react';
-import type { ChangeEvent } from 'react';
-import { Card } from '../components/ui/Card';
-import { Button } from '../components/ui/Button';
-import { Input } from '../components/ui/Input';
-import { PrintableListado } from '../components/print/PrintableListado';
-import { Edit2, Trash2, Save, X, Plus, DollarSign, CheckCircle2, XCircle } from 'lucide-react';
+// Los tipos de préstamo, con las condiciones que de verdad usa el sistema al
+// otorgar: interés mensual, mora, si lleva inicial, si admite fiadores y si lo
+// respaldan sólo las cuentas en divisas. Antes mostraba datos de ejemplo.
 
-// TODO: Mover a types/index.ts cuando integremos con API
-interface TipoPrestamo {
-  id: number;
-  codigo: string;
-  nombre: string;
-  descripcion?: string;
-  tasa_interes_anual: number;
-  tasa_mora_mensual: number;
-  plazo_maximo_semanas: number;
-  requiere_fiadores: boolean;
-  estado: boolean;
-  _count?: {
-    prestamos: number;
-  };
-  created_at: string;
+import { useCallback, useEffect, useState } from 'react'
+import { DollarSign, Edit2, Loader2, Plus, Power, PowerOff, Printer } from 'lucide-react'
+import { Card } from '../components/ui/Card'
+import { Button } from '../components/ui/Button'
+import { Input } from '../components/ui/Input'
+import { Modal } from '../components/ui/Modal'
+import { PrintableListado } from '../components/print/PrintableListado'
+import { getErrorMessage } from '../services/api'
+import { usePermissions } from '../store/authStore'
+import * as prestamosService from '../services/prestamosService'
+import type { TipoPrestamo } from '../services/prestamosService'
+
+const pct = (n: string | number | undefined) =>
+  `${Number(n ?? 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`
+const siNo = (b: boolean | undefined) => (b ? 'Sí' : 'No')
+const aNumero = (t: string) => (t.trim() === '' ? NaN : Number(t.replace(',', '.')))
+
+const VACIO = {
+  codigo: '',
+  nombre: '',
+  descripcion: '',
+  interes: '',
+  mora: '2',
+  lleva_inicial: true,
+  permite_fiadores: true,
+  respaldo_divisas: false,
 }
 
 export const TiposPrestamoPage = () => {
-  // Toda impresion pasa por la vista previa (pedido de la cooperativa, 16/11)
+  const { hasPermission } = usePermissions()
+  const puedeCrear = hasPermission('tipos_prestamo', 'create')
+  const puedeEditar = hasPermission('tipos_prestamo', 'update')
+  const puedeDesactivar = hasPermission('tipos_prestamo', 'delete')
+
+  const [tipos, setTipos] = useState<TipoPrestamo[]>([])
+  const [cargando, setCargando] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [aviso, setAviso] = useState<string | null>(null)
+  const [busqueda, setBusqueda] = useState('')
   const [vistaPrevia, setVistaPrevia] = useState(false)
-  const [busqueda, setBusqueda] = useState('');
-  const [editando, setEditando] = useState<number | null>(null);
-  const [formData, setFormData] = useState<Partial<TipoPrestamo>>({});
+  const [modal, setModal] = useState<'nuevo' | TipoPrestamo | null>(null)
+  const [f, setF] = useState(VACIO)
+  const [errorModal, setErrorModal] = useState<string | null>(null)
+  const [guardando, setGuardando] = useState(false)
 
-  // TODO: Reemplazar con llamada a API real (GET /api/tipos-prestamo)
-  const [tiposPrestamo] = useState<TipoPrestamo[]>([
-    {
-      id: 1,
-      codigo: 'PERSONAL',
-      nombre: 'Préstamo Personal',
-      descripcion: 'Préstamo de libre disponibilidad sin garantías adicionales',
-      tasa_interes_anual: 18.0,
-      tasa_mora_mensual: 2.0,
-      plazo_maximo_semanas: 52,
-      requiere_fiadores: true,
-      estado: true,
-      _count: { prestamos: 842 },
-      created_at: new Date().toISOString(),
-    },
-    {
-      id: 2,
-      codigo: 'EMERGENCIA',
-      nombre: 'Préstamo de Emergencia',
-      descripcion: 'Préstamo rápido para situaciones imprevistas',
-      tasa_interes_anual: 15.0,
-      tasa_mora_mensual: 2.5,
-      plazo_maximo_semanas: 26,
-      requiere_fiadores: true,
-      estado: true,
-      _count: { prestamos: 327 },
-      created_at: new Date().toISOString(),
-    },
-    {
-      id: 3,
-      codigo: 'VEHICULO',
-      nombre: 'Préstamo para Vehículo',
-      descripcion: 'Préstamo específico para adquisición de vehículo con garantía prendaria',
-      tasa_interes_anual: 12.5,
-      tasa_mora_mensual: 1.5,
-      plazo_maximo_semanas: 156,
-      requiere_fiadores: false,
-      estado: true,
-      _count: { prestamos: 156 },
-      created_at: new Date().toISOString(),
-    },
-    {
-      id: 4,
-      codigo: 'VIVIENDA',
-      nombre: 'Préstamo para Vivienda',
-      descripcion: 'Préstamo hipotecario para adquisición, construcción o mejoras de vivienda',
-      tasa_interes_anual: 10.0,
-      tasa_mora_mensual: 1.0,
-      plazo_maximo_semanas: 260,
-      requiere_fiadores: false,
-      estado: true,
-      _count: { prestamos: 89 },
-      created_at: new Date().toISOString(),
-    },
-    {
-      id: 5,
-      codigo: 'ESTUDIOS',
-      nombre: 'Préstamo Educativo',
-      descripcion: 'Préstamo para pago de matrículas y estudios universitarios',
-      tasa_interes_anual: 8.5,
-      tasa_mora_mensual: 1.5,
-      plazo_maximo_semanas: 104,
-      requiere_fiadores: true,
-      estado: false,
-      _count: { prestamos: 0 },
-      created_at: new Date().toISOString(),
-    },
-  ]);
-
-  const tiposPrestamoFiltrados = tiposPrestamo.filter((tipo) =>
-    tipo.nombre.toLowerCase().includes(busqueda.toLowerCase()) ||
-    tipo.codigo.toLowerCase().includes(busqueda.toLowerCase()) ||
-    tipo.descripcion?.toLowerCase().includes(busqueda.toLowerCase())
-  );
-
-  const filtrosImpresion = [{ label: 'Búsqueda', value: busqueda || 'Sin búsqueda' }];
-
-  const filasImpresion = tiposPrestamoFiltrados.map((tipo) => [
-    tipo.codigo,
-    tipo.nombre,
-    tipo.descripcion || 'Sin descripción',
-    `${tipo.tasa_interes_anual.toFixed(2)}%`,
-    `${tipo.tasa_mora_mensual.toFixed(2)}%`,
-    `${tipo.plazo_maximo_semanas} semanas`,
-    tipo.requiere_fiadores ? 'Sí' : 'No',
-    String(tipo._count?.prestamos ?? 0),
-    tipo.estado ? 'Activo' : 'Inactivo',
-  ]);
-
-  const handleEditar = (tipo: TipoPrestamo) => {
-    setEditando(tipo.id);
-    setFormData({
-      nombre: tipo.nombre,
-      descripcion: tipo.descripcion,
-      tasa_interes_anual: tipo.tasa_interes_anual,
-      tasa_mora_mensual: tipo.tasa_mora_mensual,
-      plazo_maximo_semanas: tipo.plazo_maximo_semanas,
-    });
-  };
-
-  const handleCancelar = () => {
-    setEditando(null);
-    setFormData({});
-  };
-
-  const handleGuardar = (id: number) => {
-    // TODO: Implementar llamada a API (PUT /api/tipos-prestamo/:id)
-    console.log('Guardar tipo de préstamo', id, formData);
-    setEditando(null);
-    setFormData({});
-  };
-
-  const handleEliminar = (tipo: TipoPrestamo) => {
-    // Verificar que no tenga préstamos asociados
-    if (tipo._count && tipo._count.prestamos > 0) {
-      alert(`No se puede eliminar el tipo de préstamo "${tipo.nombre}" porque tiene ${tipo._count.prestamos} préstamos asociados`);
-      return;
+  const cargar = useCallback(async () => {
+    try {
+      setTipos((await prestamosService.obtenerTiposPrestamo()).data)
+      setError(null)
+    } catch (e) {
+      setError(getErrorMessage(e) || 'No se pudieron cargar los tipos de préstamo')
+    } finally {
+      setCargando(false)
     }
+  }, [])
+  useEffect(() => void cargar(), [cargar])
 
-    if (window.confirm(`¿Está seguro de desactivar el tipo de préstamo "${tipo.nombre}"?`)) {
-      // TODO: Implementar llamada a API (DELETE /api/tipos-prestamo/:id)
-      console.log('Desactivar tipo de préstamo', tipo.id);
+  const q = busqueda.trim().toLowerCase()
+  const visibles = tipos.filter((t) => `${t.codigo} ${t.nombre} ${t.descripcion ?? ''}`.toLowerCase().includes(q))
+
+  const abrir = (t: 'nuevo' | TipoPrestamo) => {
+    setErrorModal(null)
+    setAviso(null)
+    setF(
+      t === 'nuevo'
+        ? VACIO
+        : {
+            codigo: t.codigo,
+            nombre: t.nombre,
+            descripcion: t.descripcion ?? '',
+            interes: String(Number(t.tasa_interes_mensual ?? 0)),
+            mora: String(Number(t.tasa_mora_mensual)),
+            lleva_inicial: !t.sin_inicial,
+            permite_fiadores: t.permite_fiadores ?? true,
+            respaldo_divisas: t.respaldo_divisas ?? false,
+          }
+    )
+    setModal(t)
+  }
+
+  const guardar = async () => {
+    const interes = aNumero(f.interes)
+    const mora = aNumero(f.mora)
+    if (!f.nombre.trim() || (modal === 'nuevo' && !f.codigo.trim())) return setErrorModal('Escriba el código y el nombre')
+    if (![interes, mora].every((n) => n >= 0 && n <= 50)) return setErrorModal('El interés y la mora van de 0 a 50')
+    setGuardando(true)
+    setErrorModal(null)
+    const datos = {
+      nombre: f.nombre.trim(),
+      descripcion: f.descripcion.trim() || null,
+      tasa_interes_mensual: interes,
+      tasa_mora_mensual: mora,
     }
-  };
+    try {
+      if (modal === 'nuevo') {
+        await prestamosService.crearTipoPrestamo({
+          ...datos,
+          codigo: f.codigo.trim(),
+          sin_inicial: !f.lleva_inicial,
+          permite_fiadores: f.permite_fiadores,
+          respaldo_divisas: f.respaldo_divisas,
+        })
+      } else if (modal) {
+        await prestamosService.actualizarTipoPrestamo(modal.id, datos)
+      }
+      setModal(null)
+      setAviso(`Quedó guardado el tipo «${datos.nombre}»`)
+      await cargar()
+    } catch (e) {
+      setErrorModal(getErrorMessage(e) || 'No se pudo guardar')
+    } finally {
+      setGuardando(false)
+    }
+  }
 
-  const handleCrear = () => {
-    // TODO: Implementar modal de creación
-    console.log('Crear nuevo tipo de préstamo');
-  };
+  const cambiarEstado = async (t: TipoPrestamo) => {
+    if (!window.confirm(`¿${t.estado ? 'Desactivar' : 'Activar'} el tipo de préstamo «${t.nombre}»?`)) return
+    try {
+      if (t.estado) await prestamosService.desactivarTipoPrestamo(t.id)
+      else await prestamosService.actualizarTipoPrestamo(t.id, { estado: true })
+      setAviso(`«${t.nombre}» quedó ${t.estado ? 'inactivo' : 'activo'}`)
+      await cargar()
+    } catch (e) {
+      window.alert(getErrorMessage(e) || 'No se pudo cambiar el estado')
+    }
+  }
 
-  const handleInputChange = (field: keyof TipoPrestamo, value: string | number) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
-  };
+  if (cargando) {
+    return (
+      <div className="flex h-64 items-center justify-center gap-2 text-gray-500">
+        <Loader2 className="h-5 w-5 animate-spin" /> Cargando tipos de préstamo...
+      </div>
+    )
+  }
 
-  const semanasAMeses = (semanas: number): string => {
-    const meses = Math.round((semanas * 7) / 30);
-    return `${meses} ${meses === 1 ? 'mes' : 'meses'}`;
-  };
-
+  const th = 'px-4 py-3 text-xs font-medium uppercase tracking-wider text-gray-500'
   return (
-    <div className="p-6 space-y-6">
-      {/* Header */}
+    <div className="space-y-6 p-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Tipos de Préstamo</h1>
-          <p className="text-sm text-gray-500 mt-1">
-            Gestión de tipos de préstamo, tasas de interés y condiciones
-          </p>
+          <p className="mt-1 text-sm text-gray-500">Las condiciones con que se otorga cada préstamo</p>
         </div>
         <div className="flex gap-3">
-          <Button variant="secondary" onClick={() => setVistaPrevia(true)} className="flex items-center gap-2">
-            <DollarSign className="w-4 h-4" />
-            Imprimir listado
+          <Button variant="secondary" onClick={() => setVistaPrevia(true)} disabled={visibles.length === 0}>
+            <Printer className="h-4 w-4" /> Imprimir listado
           </Button>
-          <Button onClick={handleCrear} className="flex items-center gap-2">
-            <Plus className="w-4 h-4" />
-            Nuevo Tipo de Préstamo
-          </Button>
+          {puedeCrear && (
+            <Button onClick={() => abrir('nuevo')}>
+              <Plus className="h-4 w-4" /> Nuevo Tipo de Préstamo
+            </Button>
+          )}
         </div>
       </div>
 
+      {error && <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
+      {aviso && <p className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{aviso}</p>}
+
       <PrintableListado
-
         vistaPrevia={vistaPrevia}
-
         onCerrarVistaPrevia={() => setVistaPrevia(false)}
         titulo="Tipos de Préstamo"
         subtitulo="Listado generado con los filtros actuales"
-        filtros={filtrosImpresion}
-        columnas={['Código', 'Nombre', 'Descripción', 'Tasa anual', 'Mora mensual', 'Plazo máximo', 'Fiadores', 'Préstamos', 'Estado']}
-        filas={filasImpresion}
+        filtros={[{ label: 'Búsqueda', value: busqueda || 'Sin búsqueda' }]}
+        columnas={['Código', 'Nombre', 'Interés mensual', 'Mora mensual', 'Inicial', 'Fiadores', 'Respaldo en divisas', 'Préstamos', 'Estado']}
+        filas={visibles.map((t) => [
+          t.codigo,
+          t.nombre,
+          pct(t.tasa_interes_mensual),
+          pct(t.tasa_mora_mensual),
+          siNo(!t.sin_inicial),
+          siNo(t.permite_fiadores),
+          siNo(t.respaldo_divisas),
+          String(t._count?.prestamos ?? 0),
+          t.estado ? 'Activo' : 'Inactivo',
+        ])}
       />
 
-      {/* Búsqueda */}
       <Card className="p-4">
-        <Input
-          type="text"
-          placeholder="Buscar por código, nombre o descripción..."
-          value={busqueda}
-          onChange={(e: ChangeEvent<HTMLInputElement>) => setBusqueda(e.target.value)}
-          className="w-full"
-        />
+        <Input placeholder="Buscar por código, nombre o descripción..." value={busqueda} onChange={(e) => setBusqueda(e.target.value)} />
       </Card>
 
-      {/* Tabla de Tipos de Préstamo */}
       <Card>
         <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead className="bg-gray-50 border-b border-gray-200">
+          <table className="w-full text-sm">
+            <thead className="border-b border-gray-200 bg-gray-50">
               <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Código
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Nombre
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Descripción
-                </th>
-                <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Tasa Anual
-                </th>
-                <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Mora Mensual
-                </th>
-                <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Plazo Máximo
-                </th>
-                <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Fiadores
-                </th>
-                <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Préstamos
-                </th>
-                <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Estado
-                </th>
-                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Acciones
-                </th>
+                <th className={`${th} text-left`}>Código</th>
+                <th className={`${th} text-left`}>Nombre</th>
+                <th className={`${th} text-center`}>Interés mensual</th>
+                <th className={`${th} text-center`}>Mora mensual</th>
+                <th className={`${th} text-center`}>Inicial</th>
+                <th className={`${th} text-center`}>Fiadores</th>
+                <th className={`${th} text-center`}>Respaldo en divisas</th>
+                <th className={`${th} text-center`}>Préstamos</th>
+                <th className={`${th} text-center`}>Estado</th>
+                <th className={`${th} text-right`}>Acciones</th>
               </tr>
             </thead>
-            <tbody className="bg-white divide-y divide-gray-200">
-              {tiposPrestamoFiltrados.map((tipo) => (
-                <tr key={tipo.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="flex items-center gap-2">
-                      <DollarSign className="w-4 h-4 text-gray-400" />
-                      <span className="text-sm font-mono text-gray-900 font-medium">{tipo.codigo}</span>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4">
-                    {editando === tipo.id ? (
-                      <Input
-                        type="text"
-                        value={formData.nombre || ''}
-                        onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                          handleInputChange('nombre', e.target.value)
-                        }
-                        className="w-full max-w-xs"
-                      />
-                    ) : (
-                      <span className="text-sm text-gray-900 font-medium">{tipo.nombre}</span>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 max-w-xs">
-                    {editando === tipo.id ? (
-                      <Input
-                        type="text"
-                        value={formData.descripcion || ''}
-                        onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                          handleInputChange('descripcion', e.target.value)
-                        }
-                        className="w-full"
-                      />
-                    ) : (
-                      <span className="text-sm text-gray-600 line-clamp-2">
-                        {tipo.descripcion || <span className="text-gray-400 italic">Sin descripción</span>}
+            <tbody className="divide-y divide-gray-200 bg-white">
+              {visibles.map((t) => {
+                const prestamos = t._count?.prestamos ?? 0
+                return (
+                  <tr key={t.id} className="hover:bg-gray-50">
+                    <td className="whitespace-nowrap px-4 py-3 font-mono font-medium text-gray-900">{t.codigo}</td>
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-gray-900">{t.nombre}</p>
+                      {t.descripcion && <p className="text-xs text-gray-500">{t.descripcion}</p>}
+                    </td>
+                    <td className="px-4 py-3 text-center font-medium text-gray-900">{pct(t.tasa_interes_mensual)}</td>
+                    <td className="px-4 py-3 text-center text-gray-700">{pct(t.tasa_mora_mensual)}</td>
+                    <td className="px-4 py-3 text-center text-gray-700">{siNo(!t.sin_inicial)}</td>
+                    <td className="px-4 py-3 text-center text-gray-700">{siNo(t.permite_fiadores)}</td>
+                    <td className="px-4 py-3 text-center text-gray-700">{siNo(t.respaldo_divisas)}</td>
+                    <td className="px-4 py-3 text-center text-gray-900">{prestamos.toLocaleString('es-VE')}</td>
+                    <td className="px-4 py-3 text-center">
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${t.estado ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                        {t.estado ? 'Activo' : 'Inactivo'}
                       </span>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-center">
-                    {editando === tipo.id ? (
-                      <Input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        max="100"
-                        value={formData.tasa_interes_anual || ''}
-                        onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                          handleInputChange('tasa_interes_anual', parseFloat(e.target.value))
-                        }
-                        className="w-20 text-center"
-                      />
-                    ) : (
-                      <span className="text-sm font-medium text-blue-600">
-                        {tipo.tasa_interes_anual.toFixed(2)}%
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-center">
-                    {editando === tipo.id ? (
-                      <Input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        max="50"
-                        value={formData.tasa_mora_mensual || ''}
-                        onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                          handleInputChange('tasa_mora_mensual', parseFloat(e.target.value))
-                        }
-                        className="w-20 text-center"
-                      />
-                    ) : (
-                      <span className="text-sm font-medium text-red-600">
-                        {tipo.tasa_mora_mensual.toFixed(2)}%
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-center">
-                    {editando === tipo.id ? (
-                      <Input
-                        type="number"
-                        min="1"
-                        max="260"
-                        value={formData.plazo_maximo_semanas || ''}
-                        onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                          handleInputChange('plazo_maximo_semanas', parseInt(e.target.value, 10))
-                        }
-                        className="w-20 text-center"
-                      />
-                    ) : (
-                      <div className="text-sm text-gray-900">
-                        <div className="font-medium">{tipo.plazo_maximo_semanas} sem</div>
-                        <div className="text-xs text-gray-500">{semanasAMeses(tipo.plazo_maximo_semanas)}</div>
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-center">
-                    {tipo.requiere_fiadores ? (
-                      <span title="Requiere fiadores">
-                        <CheckCircle2 className="w-5 h-5 text-green-600 mx-auto" />
-                      </span>
-                    ) : (
-                      <span title="No requiere fiadores">
-                        <XCircle className="w-5 h-5 text-gray-400 mx-auto" />
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-center">
-                    <span className="text-sm font-medium text-gray-900">
-                      {tipo._count?.prestamos.toLocaleString('es-VE') || 0}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-center">
-                    <span
-                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                        tipo.estado
-                          ? 'bg-green-100 text-green-800'
-                          : 'bg-red-100 text-red-800'
-                      }`}
-                    >
-                      {tipo.estado ? 'Activo' : 'Inactivo'}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                    {editando === tipo.id ? (
-                      <div className="flex items-center justify-end gap-2">
-                        <Button
-                          onClick={() => handleGuardar(tipo.id)}
-                          size="sm"
-                          className="flex items-center gap-1"
-                        >
-                          <Save className="w-3 h-3" />
-                          Guardar
-                        </Button>
-                        <Button
-                          onClick={handleCancelar}
-                          variant="secondary"
-                          size="sm"
-                          className="flex items-center gap-1"
-                        >
-                          <X className="w-3 h-3" />
-                          Cancelar
-                        </Button>
-                      </div>
-                    ) : (
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          onClick={() => handleEditar(tipo)}
-                          className="text-blue-600 hover:text-blue-900 transition-colors"
-                          title="Editar"
-                        >
-                          <Edit2 className="w-4 h-4" />
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                      {puedeEditar && (
+                        <button onClick={() => abrir(t)} className="p-1 text-blue-600 hover:text-blue-900" title="Editar" aria-label={`Editar ${t.nombre}`}>
+                          <Edit2 className="h-4 w-4" />
                         </button>
+                      )}
+                      {(t.estado ? puedeDesactivar : puedeEditar) && (
                         <button
-                          onClick={() => handleEliminar(tipo)}
-                          className="text-red-600 hover:text-red-900 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                          title="Desactivar"
-                          disabled={tipo._count && tipo._count.prestamos > 0}
+                          onClick={() => void cambiarEstado(t)}
+                          disabled={t.estado && prestamos > 0}
+                          className={`ml-2 p-1 disabled:cursor-not-allowed disabled:opacity-40 ${t.estado ? 'text-red-600 hover:text-red-900' : 'text-green-600 hover:text-green-900'}`}
+                          title={t.estado ? (prestamos > 0 ? 'Tiene préstamos asociados' : 'Desactivar') : 'Activar'}
+                          aria-label={`${t.estado ? 'Desactivar' : 'Activar'} ${t.nombre}`}
                         >
-                          <Trash2 className="w-4 h-4" />
+                          {t.estado ? <PowerOff className="h-4 w-4" /> : <Power className="h-4 w-4" />}
                         </button>
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>
-
-        {tiposPrestamoFiltrados.length === 0 && (
-          <div className="text-center py-12">
-            <DollarSign className="w-12 h-12 text-gray-300 mx-auto mb-4" />
-            <p className="text-gray-500">No se encontraron tipos de préstamo</p>
+        {visibles.length === 0 && (
+          <div className="py-12 text-center text-gray-500">
+            <DollarSign className="mx-auto mb-4 h-12 w-12 text-gray-300" />
+            No se encontraron tipos de préstamo
           </div>
         )}
       </Card>
 
-      {/* Footer Stats */}
-      <Card className="p-4">
-        <div className="grid grid-cols-2 gap-4 text-sm text-gray-600 sm:grid-cols-3 lg:grid-cols-5">
-          <div>
-            Total: <span className="font-medium text-gray-900">{tiposPrestamo.length}</span> tipos
+      <Modal
+        open={modal !== null}
+        onClose={() => setModal(null)}
+        title={modal === 'nuevo' ? 'Nuevo tipo de préstamo' : 'Editar tipo de préstamo'}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setModal(null)} disabled={guardando}>
+              Cancelar
+            </Button>
+            <Button onClick={() => void guardar()} disabled={guardando}>
+              {guardando ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Guardar'}
+            </Button>
           </div>
-          <div>
-            Activos: <span className="font-medium text-green-600">{tiposPrestamo.filter((t) => t.estado).length}</span>
+        }
+      >
+        <div className="space-y-4">
+          {errorModal && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{errorModal}</p>}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Input label="Código" value={f.codigo} maxLength={10} disabled={modal !== 'nuevo'} onChange={(e) => setF({ ...f, codigo: e.target.value })} />
+            <Input label="Nombre" value={f.nombre} maxLength={100} onChange={(e) => setF({ ...f, nombre: e.target.value })} />
+            <Input label="Interés mensual (%)" inputMode="decimal" value={f.interes} onChange={(e) => setF({ ...f, interes: e.target.value })} />
+            <Input label="Mora mensual (%)" inputMode="decimal" value={f.mora} onChange={(e) => setF({ ...f, mora: e.target.value })} />
           </div>
-          <div>
-            Inactivos: <span className="font-medium text-red-600">{tiposPrestamo.filter((t) => !t.estado).length}</span>
-          </div>
-          <div>
-            Con Fiadores: <span className="font-medium text-blue-600">{tiposPrestamo.filter((t) => t.requiere_fiadores).length}</span>
-          </div>
-          <div>
-            Total Préstamos: <span className="font-medium text-purple-600">
-              {tiposPrestamo.reduce((acc, t) => acc + (t._count?.prestamos || 0), 0).toLocaleString('es-VE')}
-            </span>
-          </div>
+          <Input label="Descripción" value={f.descripcion} onChange={(e) => setF({ ...f, descripcion: e.target.value })} />
+          {modal === 'nuevo' ? (
+            <div className="space-y-2 text-sm text-gray-700">
+              {(
+                [
+                  ['lleva_inicial', 'Lleva inicial'],
+                  ['permite_fiadores', 'Admite fiadores'],
+                  ['respaldo_divisas', 'Sólo lo respaldan las cuentas en divisas'],
+                ] as const
+              ).map(([campo, texto]) => (
+                <label key={campo} className="flex items-center gap-2">
+                  <input type="checkbox" checked={f[campo]} onChange={(e) => setF({ ...f, [campo]: e.target.checked })} />
+                  {texto}
+                </label>
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              El interés nuevo vale para los préstamos que se otorguen desde ahora; los ya otorgados conservan el suyo. La
+              mora nueva se aplica también a los préstamos vigentes.
+            </p>
+          )}
         </div>
-      </Card>
+      </Modal>
     </div>
-  );
-};
+  )
+}

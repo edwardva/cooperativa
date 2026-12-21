@@ -25,7 +25,8 @@ import { registrarAuditoria } from '../services/auditoriaService';
 import { calcularDeudaRango, feriasPendientesDelPeriodo, periodoDesdeParametros } from '../services/saludFeriaService';
 import { etiquetaFeria } from '../services/trabajadoresService';
 import { leerParametroNumerico, periodicidadSaludFeria } from '../services/tarifasService';
-import { resolverTasa } from '../services/tasaCambioService';
+// La salud por feria se cobra con la tasa de la semana (17/12)
+import { resolverTasaSemanal } from '../services/tasaCambioService';
 import { redondear } from '../services/cobroSemanalService';
 import { bloquearFeria } from '../utils/bloqueos';
 import { fechaDia, hoyDia } from '../utils/fechaDia';
@@ -168,7 +169,7 @@ export const obtenerConfiguracion = async (_req: Request, res: Response): Promis
     const [periodicidad, tarifa, { tasa }] = await Promise.all([
       periodicidadSaludFeria(),
       leerParametroNumerico('TARIFA_SALUD_TRABAJADOR_USD'),
-      resolverTasa(),
+      resolverTasaSemanal(),
     ]);
     const actual = rangoPeriodo(periodoQueContiene(periodicidad));
     res.json({
@@ -199,7 +200,7 @@ export const obtenerDeuda = async (req: Request, res: Response): Promise<void> =
     const [feria, tarifa, { tasa }, maxAdelanto] = await Promise.all([
       prisma.ubicacion.findUnique({ where: { id: feriaId }, select: { id: true, codigo: true, nombre: true, direccion: true, responsable: true, estado: true } }),
       leerParametroNumerico('TARIFA_SALUD_TRABAJADOR_USD'),
-      resolverTasa(),
+      resolverTasaSemanal(),
       leerParametroNumerico('SEMANAS_ADELANTO_SALUD_FERIA'),
     ]);
     if (!feria) throw new NotFoundError('Feria no encontrada');
@@ -224,7 +225,7 @@ export const obtenerDeuda = async (req: Request, res: Response): Promise<void> =
 };
 
 /**
- * GET /api/salud-feria/pagos?feria_id=&tipo=&anio=&numero=&estado=&referencia=&trabajador=&page=&limit=
+ * GET /api/salud-feria/pagos?feria_id=&tipo=&anio=&numero=&estado=&referencia=&trabajador=&desde=&hasta=&page=&limit=
  * RF-SAL-14: por feria, período, estado, referencia y trabajador
  */
 export const listarPagos = async (req: Request, res: Response): Promise<void> => {
@@ -238,6 +239,12 @@ export const listarPagos = async (req: Request, res: Response): Promise<void> =>
     if (q.estado) {
       if (q.estado !== 'vigente' && q.estado !== 'anulado') throw new BadRequestError('Estado inválido');
       where.estado = q.estado;
+    }
+    if (q.desde || q.hasta) {
+      where.fecha_pago = {
+        ...(q.desde ? { gte: fechaDia(String(q.desde), 'Desde') } : {}),
+        ...(q.hasta ? { lte: fechaDia(String(q.hasta), 'Hasta') } : {}),
+      };
     }
     if (q.anio) {
       // Pagos cuyo rango de períodos toca el período (o el año) pedido
@@ -375,7 +382,7 @@ export const registrarPago = async (req: Request, res: Response): Promise<void> 
         'El monto de salud por trabajador no está configurado. Cárguelo en Parámetros (TARIFA_SALUD_TRABAJADOR_USD).'
       );
     }
-    const { tasa } = await resolverTasa();
+    const { tasa } = await resolverTasaSemanal();
 
     const pagoId = await prisma.$transaction(async (tx) => {
       // Dos usuarios registrando el pago de la misma feria calculaban la misma deuda

@@ -8,29 +8,39 @@
 import type { Request, Response, NextFunction } from 'express';
 import { prisma } from '../lib/prisma';
 import { z } from 'zod';
+import { registrarAuditoria } from '../services/auditoriaService';
+import { responderInvalido } from '../utils/responderError';
 
 // ============================================
 // SCHEMAS DE VALIDACIÓN
 // ============================================
 
+// El interés se cobra por la tasa MENSUAL (la columna anual quedó del diseño
+// anterior). Sólo cambia los préstamos que se otorguen desde ahora: cada
+// préstamo guarda la suya. La mora, en cambio, se lee del tipo al cobrar.
+const anualDe = (mensual: number) => Math.round(mensual * 12 * 100) / 100;
+
+const tasaMensual = z.number({ invalid_type_error: 'Escriba el interés mensual' }).min(0).max(50);
+const tasaMora = z.number({ invalid_type_error: 'Escriba la mora mensual' }).min(0).max(50);
+
 const crearTipoPrestamoSchema = z.object({
-  codigo: z.string().min(1).max(10),
-  nombre: z.string().min(1).max(100),
-  descripcion: z.string().optional(),
-  tasa_interes_anual: z.number().min(0).max(100), // 0% a 100%
-  tasa_mora_mensual: z.number().min(0).max(50).default(2.00), // 0% a 50%, default 2%
-  plazo_maximo_semanas: z.number().int().min(1).max(260).default(52), // 1 semana a 5 años
-  requiere_fiadores: z.boolean().default(true),
+  codigo: z.string().trim().min(1, 'Escriba el código').max(10, 'Hasta 10 caracteres'),
+  nombre: z.string().trim().min(1, 'Escriba el nombre').max(100),
+  descripcion: z.string().trim().optional().nullable(),
+  tasa_interes_mensual: tasaMensual,
+  tasa_mora_mensual: tasaMora.default(2),
+  sin_inicial: z.boolean().default(false),
+  permite_fiadores: z.boolean().default(true),
+  respaldo_divisas: z.boolean().default(false),
+  requiere_fiadores: z.boolean().default(false),
   estado: z.boolean().default(true),
 });
 
 const actualizarTipoPrestamoSchema = z.object({
-  nombre: z.string().min(1).max(100).optional(),
-  descripcion: z.string().optional(),
-  tasa_interes_anual: z.number().min(0).max(100).optional(),
-  tasa_mora_mensual: z.number().min(0).max(50).optional(),
-  plazo_maximo_semanas: z.number().int().min(1).max(260).optional(),
-  requiere_fiadores: z.boolean().optional(),
+  nombre: z.string().trim().min(1, 'Escriba el nombre').max(100).optional(),
+  descripcion: z.string().trim().optional().nullable(),
+  tasa_interes_mensual: tasaMensual.optional(),
+  tasa_mora_mensual: tasaMora.optional(),
   estado: z.boolean().optional(),
 });
 
@@ -158,20 +168,14 @@ export const crearTipoPrestamo = async (
     const validacion = crearTipoPrestamoSchema.safeParse(req.body);
 
     if (!validacion.success) {
-      res.status(400).json({
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Datos inválidos',
-          details: validacion.error.errors,
-        },
-      });
+      responderInvalido(res, validacion.error);
       return;
     }
 
     const tipoPrestamo = await prisma.tipoPrestamo.create({
-      data: validacion.data,
+      data: { ...validacion.data, tasa_interes_anual: anualDe(validacion.data.tasa_interes_mensual) },
     });
+    await registrarAuditoria(prisma, { req, accion: 'crear', modulo: 'tipos_prestamo', registro_id: tipoPrestamo.id, despues: tipoPrestamo });
 
     res.status(201).json({
       success: true,
@@ -219,14 +223,7 @@ export const actualizarTipoPrestamo = async (
     const validacion = actualizarTipoPrestamoSchema.safeParse(req.body);
 
     if (!validacion.success) {
-      res.status(400).json({
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Datos inválidos',
-          details: validacion.error.errors,
-        },
-      });
+      responderInvalido(res, validacion.error);
       return;
     }
 
@@ -247,7 +244,20 @@ export const actualizarTipoPrestamo = async (
 
     const tipoPrestamo = await prisma.tipoPrestamo.update({
       where: { id: parseInt(id, 10) },
-      data: validacion.data,
+      data: {
+        ...validacion.data,
+        ...(validacion.data.tasa_interes_mensual !== undefined
+          ? { tasa_interes_anual: anualDe(validacion.data.tasa_interes_mensual) }
+          : {}),
+      },
+    });
+    await registrarAuditoria(prisma, {
+      req,
+      accion: 'actualizar',
+      modulo: 'tipos_prestamo',
+      registro_id: tipoPrestamo.id,
+      antes: tipoPrestamoExistente,
+      despues: tipoPrestamo,
     });
 
     res.status(200).json({
@@ -319,6 +329,14 @@ export const eliminarTipoPrestamo = async (
     await prisma.tipoPrestamo.update({
       where: { id: parseInt(id, 10) },
       data: { estado: false },
+    });
+    await registrarAuditoria(prisma, {
+      req,
+      accion: 'desactivar',
+      modulo: 'tipos_prestamo',
+      registro_id: tipoPrestamoExistente.id,
+      antes: { estado: tipoPrestamoExistente.estado },
+      despues: { estado: false },
     });
 
     res.status(200).json({

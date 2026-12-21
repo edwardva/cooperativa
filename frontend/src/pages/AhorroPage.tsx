@@ -1382,7 +1382,6 @@ export const AhorroPage = () => {
         <PrintableLibretaAhorro
           libreta={libreta.datos}
           modo={libreta.modo}
-          vistaPrevia
           onCerrarVistaPrevia={() => setLibreta(null)}
         />
       )}
@@ -1683,7 +1682,6 @@ export const AhorroPage = () => {
                     onClick={async () => {
                       if (!busquedaMovimientos.trim()) return;
                       
-                      console.log('🔍 Buscando cuenta:', busquedaMovimientos.trim());
                       
                       setLoadingMovimientos(true);
                       setBusquedaRealizada(false);
@@ -1697,11 +1695,9 @@ export const AhorroPage = () => {
                       setCuentaMovimientos(null);
                       
                       try {
-                        console.log('📡 Llamando a ahorroService.obtenerCuentas...');
                         const response = await ahorroService.obtenerCuentas({
                           busqueda: busquedaMovimientos.trim(),
                         });
-                        console.log('📥 Respuesta recibida:', response);
 
                         setBusquedaRealizada(true);
 

@@ -1043,7 +1043,8 @@ model PagoMasivoFeria {
   ano                 Int
   semana              Int
   fecha_pago          DateTime @db.Date
-  documento           String   @db.VarChar(50)
+  /// Vacío hasta que salud avisa con qué movimiento pagó (20/12)
+  documento           String?  @db.VarChar(50)
   monto_recibido_bs   Decimal  @db.Decimal(14, 2)
   monto_calculado_usd Decimal  @db.Decimal(12, 2)
   monto_calculado_bs  Decimal  @db.Decimal(14, 2)
@@ -1056,9 +1057,16 @@ model PagoMasivoFeria {
   caja_id             Int?
   created_at          DateTime @default(now())
 
+  /// Reverso del pago completo (20/12): los cobros de sus socios se reversan
+  /// uno a uno, como en Colecta, y aquí queda quién lo hizo y por qué
+  fecha_reverso  DateTime?
+  motivo_reverso String?   @db.Text
+  reversado_por  Int?
+
   colectas Colecta[]
 
   @@index([ubicacion_id, ano, semana])
+  @@index([created_at])
   @@map("pagos_masivos_feria")
 }
 

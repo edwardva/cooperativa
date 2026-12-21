@@ -25,14 +25,25 @@ import type { Prisma, PrismaClient } from '@prisma/client';
 import { redondear } from './cobroSemanalService';
 import { coberturaDe, semanasSinPagoDerivadas } from './coberturaService';
 import type { TarifasColecta } from './tarifasService';
+import { etiquetaFeria } from './trabajadoresService';
 import {
   diferenciaSemanas,
   formatearPeriodo,
   normalizarPeriodo,
+  rangoDeSemana,
   semanaActual,
   sumarSemanas,
   type Periodo,
 } from '../utils/calendarioSemanal';
+
+/** El concepto que lleva cada cobro del pago; la referencia puede llegar después */
+export const conceptoPagoMasivo = (
+  ubicacion: { codigo: string; nombre: string; direccion: string | null },
+  hasta: Periodo,
+  documento: string | null
+): string =>
+  `Pago masivo ${ubicacion.codigo} ${etiquetaFeria(ubicacion)} hasta ${formatearPeriodo(hasta)}` +
+  (documento ? ` · Doc. ${documento}` : '');
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -44,6 +55,8 @@ export interface AcuerdoAPagar {
   /** Hasta dónde estaba pagado antes de este pago */
   cobertura: Periodo | null;
   cobertura_texto: string;
+  /** Último día de esa semana, AAAA-MM-DD */
+  cobertura_fecha: string | null;
   /** Semanas que faltan hasta la semana elegida (0 = ya la cubre) */
   semanas: number;
   tarifa_usd: number;
@@ -129,6 +142,7 @@ export async function previaPagoMasivo(
           estado: a.estado,
           cobertura,
           cobertura_texto: formatearPeriodo(cobertura),
+          cobertura_fecha: cobertura ? rangoDeSemana(cobertura).fin : null,
           semanas,
           tarifa_usd: tarifa,
           monto_usd: redondear(semanas * tarifa),
@@ -195,7 +209,7 @@ export async function aplicarPagoDeSocio(
     tasa: number;
     semanaColectaId: number | null;
     tarifas: TarifasColecta;
-    documento: string;
+    documento: string | null;
     concepto: string;
     actual?: Periodo;
   }
@@ -224,7 +238,7 @@ export async function aplicarPagoDeSocio(
       semana_colecta_id: opciones.semanaColectaId,
       numero_del_dia: numeroDelDia,
       semanas_cobradas: Math.max(...acuerdos.map((a) => a.semanas)),
-      referencia: opciones.documento.slice(0, 50),
+      referencia: opciones.documento,
       ubicacion_id: opciones.ubicacionId,
       canal: 'presencial',
       caja_id: opciones.cajaId,

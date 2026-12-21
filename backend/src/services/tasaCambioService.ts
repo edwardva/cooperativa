@@ -24,6 +24,13 @@ import { logger } from '../utils/logger';
 
 const CLAVE_TASA = 'TASA_CAMBIO_USD_BS';
 
+/**
+ * Tasa de la semana (17/12): la escribe la cooperativa a mano, normalmente los
+ * lunes, y con ella se cobran ahorro, funeraria, salud y salud por feria. Todo
+ * lo demás (préstamos, retiros, multas...) sigue con la tasa del día.
+ */
+export const CLAVE_TASA_SEMANAL = 'TASA_SEMANAL_USD_BS';
+
 /** Variación máxima aceptada de un día para otro sin intervención humana. */
 const VARIACION_MAXIMA_PORCENTAJE = 15;
 
@@ -311,4 +318,30 @@ export async function resolverTasa(): Promise<TasaResuelta> {
       `fijada el ${TASA_POR_DEFECTO_FECHA}). Sincronice o cargue la tasa cuanto antes.`
   );
   return { tasa: TASA_POR_DEFECTO, origen: 'por_defecto', actualizada_el: null };
+}
+
+export interface TasaSemanalResuelta {
+  tasa: number;
+  /** false = nadie la ha cargado y se está usando la del día */
+  configurada: boolean;
+  actualizada_el: Date | null;
+}
+
+/**
+ * Tasa con la que se cobran ahorro, funeraria, salud y salud por feria.
+ *
+ * No vence: si pasan semanas sin cambiarla sigue valiendo la última que
+ * escribieron (así lo pidió la cooperativa). Mientras nadie la cargue se usa la
+ * del día, para que la caja no se detenga.
+ */
+export async function resolverTasaSemanal(): Promise<TasaSemanalResuelta> {
+  // Si la lectura falla, que falle el cobro: caer en silencio a la del día
+  // cobraría un monto distinto del que vio el cajero
+  const parametro = await prisma.parametroSistema.findUnique({ where: { clave: CLAVE_TASA_SEMANAL } });
+  const valor = Number(parametro?.valor ?? 0);
+  if (Number.isFinite(valor) && valor > 0) {
+    return { tasa: valor, configurada: true, actualizada_el: parametro!.updated_at };
+  }
+  const { tasa } = await resolverTasa();
+  return { tasa, configurada: false, actualizada_el: null };
 }

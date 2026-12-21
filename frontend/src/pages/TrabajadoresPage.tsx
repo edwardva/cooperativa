@@ -1,7 +1,10 @@
 /**
  * ============================================
- * PAGE: TRABAJADORES DE FERIA
+ * PAGE: TRABAJADORES
  * ============================================
+ * Lista a los trabajadores de feria y a los de El Triunfo. Los segundos se
+ * marcan en Socios y aquí sólo se ven: no tienen expediente de trabajador.
+ *
  * Expediente de trabajador (HU-03, HU-04, HU-06). Es un expediente de la
  * persona separado del de ahorrista: darlo de alta no crea un socio, y la
  * ficha dice cuando termina la prueba para poder inscribirlo como ahorrista.
@@ -11,7 +14,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -30,6 +33,10 @@ import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { Badge } from '../components/ui/Badge'
 import { Drawer } from '../components/ui/Drawer'
+import { DistintivoTrabajadorTriunfo } from '../components/socios/DistintivoTrabajadorTriunfo'
+import { BotonImprimirListado, type HojaListado } from '../components/print/BotonImprimirListado'
+import { todasLasPaginas } from '../utils/todasLasPaginas'
+import { textoRango } from '../utils/rangoFechas'
 import { getErrorMessage } from '../services/api'
 import { usePermissions } from '../store/authStore'
 import { useEnterNavigation } from '../hooks/useEnterNavigation'
@@ -40,7 +47,7 @@ import * as feriasService from '../services/feriasService'
 import * as saludFeriaService from '../services/saludFeriaService'
 import type { PagoDeTrabajador } from '../services/saludFeriaService'
 import { TIPOS_IDENTIFICACION } from '../services/personasService'
-import type { EstadoTrabajador, Trabajador, TrabajadorDetalle } from '../services/trabajadoresService'
+import type { EstadoTrabajador, TrabajadorDetalle, TrabajadorListado } from '../services/trabajadoresService'
 import type { ResultadoIdentificacion, TipoIdentificacion } from '../services/personasService'
 import type { Ubicacion } from '../services/feriasService'
 import { useNombresCne, claseAvisoCne } from '../hooks/useNombresCne'
@@ -71,6 +78,17 @@ const ESTADOS: { value: EstadoTrabajador; label: string }[] = [
   { value: 'inactivo', label: 'Inactivos' },
   { value: 'retirado', label: 'Retirados' },
 ]
+
+const TIPOS = [
+  { value: 'feria', label: 'De feria' },
+  { value: 'triunfo', label: 'De El Triunfo' },
+]
+
+const textoTipo = (t: TrabajadorListado) =>
+  t.origen === 'triunfo' ? 'El Triunfo' : t.es_trabajador_triunfo ? 'Feria y El Triunfo' : 'Feria'
+
+const textoSalud = (t: TrabajadorListado) =>
+  t.origen === 'triunfo' ? 'Como socio' : t.salud.asignada ? 'Asignada' : 'No'
 
 const badgeEstado = (estado: EstadoTrabajador) => {
   if (estado === 'activo') return <Badge variant="success">Activo</Badge>
@@ -109,7 +127,7 @@ export default function TrabajadoresPage() {
 
   // --- Listado ---
   const [ferias, setFerias] = useState<Ubicacion[]>([])
-  const [filas, setFilas] = useState<Trabajador[]>([])
+  const [filas, setFilas] = useState<TrabajadorListado[]>([])
   const [total, setTotal] = useState(0)
   const [pagina, setPagina] = useState(1)
   const [paginas, setPaginas] = useState(1)
@@ -118,6 +136,7 @@ export default function TrabajadoresPage() {
   const [aviso, setAviso] = useState('')
   const [busqueda, setBusqueda] = useState('')
   const [busquedaAplicada, setBusquedaAplicada] = useState('')
+  const [tipoFiltro, setTipoFiltro] = useState('')
   const [feriaFiltro, setFeriaFiltro] = useState('')
   const [estadoFiltro, setEstadoFiltro] = useState<string>('activo')
   const [desde, setDesde] = useState('')
@@ -193,12 +212,54 @@ export default function TrabajadoresPage() {
   // la nueva: sólo se aplica la del último pedido
   const pedidoListado = useRef(0)
 
+  /** Todos los del filtro, no sólo la página que se ve */
+  const prepararListado = async (): Promise<HojaListado> => {
+    const todos = await todasLasPaginas((page) =>
+      trabajadoresService.listarTrabajadores({
+        tipo: tipoFiltro || undefined,
+        busqueda: busquedaAplicada || undefined,
+        feria_id: feriaFiltro ? Number(feriaFiltro) : undefined,
+        estado: estadoFiltro || undefined,
+        ingreso_desde: desde || undefined,
+        ingreso_hasta: hasta || undefined,
+        page,
+        limit: 100,
+      })
+    )
+    const feria = ferias.find((f) => String(f.id) === feriaFiltro)
+    return {
+      titulo: 'Listado de trabajadores',
+      subtitulo: 'Trabajadores de las ferias y de El Triunfo',
+      filtros: [
+        { label: 'Tipo', value: TIPOS.find((x) => x.value === tipoFiltro)?.label ?? 'Todos' },
+        { label: 'Feria', value: feria ? nombreFeria(feria) : 'Todas' },
+        { label: 'Estado', value: ESTADOS.find((e) => e.value === estadoFiltro)?.label ?? 'Todos' },
+        { label: 'Ingreso', value: textoRango({ desde, hasta }) },
+        ...(busquedaAplicada ? [{ label: 'Búsqueda', value: busquedaAplicada }] : []),
+      ],
+      resumenes: [{ label: 'Trabajadores', value: String(todos.length) }],
+      columnas: ['Código', 'Identificación', 'Trabajador', 'Tipo', 'Feria o sector', 'Ingreso', 'Salud', 'Estado'],
+      columnasMayusculas: ['Trabajador'],
+      filas: todos.map((t) => [
+        t.codigo_trabajador,
+        `${t.persona.tipo_identificacion}-${t.persona.numero_identificacion}`,
+        `${t.persona.apellidos}, ${t.persona.nombres}`,
+        textoTipo(t),
+        t.feria_actual ? nombreFeria(t.feria_actual) : '—',
+        dia(t.fecha_ingreso),
+        textoSalud(t),
+        t.estado,
+      ]),
+    }
+  }
+
   const cargar = useCallback(async () => {
     const pedido = ++pedidoListado.current
     setCargando(true)
     setError('')
     try {
       const r = await trabajadoresService.listarTrabajadores({
+        tipo: tipoFiltro || undefined,
         busqueda: busquedaAplicada || undefined,
         feria_id: feriaFiltro ? Number(feriaFiltro) : undefined,
         estado: estadoFiltro || undefined,
@@ -216,11 +277,14 @@ export default function TrabajadoresPage() {
     } finally {
       setCargando(false)
     }
-  }, [busquedaAplicada, feriaFiltro, estadoFiltro, desde, hasta, pagina])
+  }, [busquedaAplicada, tipoFiltro, feriaFiltro, estadoFiltro, desde, hasta, pagina])
 
+  // La pestaña sigue montada mientras se trabaja en otra: al volver se pide de
+  // nuevo, porque en Socios pueden haber marcado o quitado a alguien
+  const { key: visita } = useLocation()
   useEffect(() => {
     void cargar()
-  }, [cargar])
+  }, [cargar, visita])
 
   const abrirDetalle = async (id: number) => {
     setCargandoDetalle(true)
@@ -232,6 +296,13 @@ export default function TrabajadoresPage() {
     } finally {
       setCargandoDetalle(false)
     }
+  }
+
+  /** El de El Triunfo no tiene expediente de trabajador: se abre su ficha */
+  const abrirFila = (t: TrabajadorListado) => {
+    if (t.origen === 'feria') void abrirDetalle(t.id)
+    else if (t.persona.id) navigate(`/ficha/${t.persona.id}`)
+    else setError('Este socio todavía no tiene ficha. Ábralo desde Socios.')
   }
 
   // ================= ALTA =================
@@ -434,18 +505,22 @@ export default function TrabajadoresPage() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold text-neutral-900">
             <HardHat className="h-6 w-6 text-primary-600" />
-            Trabajadores de feria
+            Trabajadores
           </h1>
           <p className="mt-1 text-sm text-neutral-500">
-            Expediente laboral, feria actual y salud asignada por la feria. Es independiente del expediente de ahorrista.
+            Los de feria, con su expediente laboral y la salud que les asigna la feria, y los de El Triunfo, que se marcan
+            en Socios.
           </p>
         </div>
-        {puedeCrear && (
-          <Button onClick={abrirAlta}>
-            <Plus className="h-4 w-4" />
-            Nuevo trabajador
-          </Button>
-        )}
+        <div className="flex flex-wrap gap-3">
+          <BotonImprimirListado disabled={total === 0} preparar={prepararListado} />
+          {puedeCrear && (
+            <Button onClick={abrirAlta}>
+              <Plus className="h-4 w-4" />
+              Nuevo trabajador de feria
+            </Button>
+          )}
+        </div>
       </div>
 
       {aviso && (
@@ -460,7 +535,7 @@ export default function TrabajadoresPage() {
 
       {/* Filtros (RF-FER-06) */}
       <Card className="p-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
           <label className={`${labelClass} lg:col-span-2`}>
             <span className="mb-1.5 block">Buscar</span>
             <div className="relative">
@@ -472,6 +547,19 @@ export default function TrabajadoresPage() {
                 className={`${controlClass} pl-9`}
               />
             </div>
+          </label>
+          <label className={labelClass}>
+            <span className="mb-1.5 block">Tipo</span>
+            <select
+              value={tipoFiltro}
+              onChange={(e) => { setTipoFiltro(e.target.value); setPagina(1) }}
+              className={selectClass}
+            >
+              <option value="">Todos</option>
+              {TIPOS.map((x) => (
+                <option key={x.value} value={x.value}>{x.label}</option>
+              ))}
+            </select>
           </label>
           <label className={labelClass}>
             <span className="mb-1.5 block">Feria actual</span>
@@ -501,7 +589,7 @@ export default function TrabajadoresPage() {
               ))}
             </select>
           </label>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:col-span-2 lg:col-span-6 lg:max-w-md">
             <label className={labelClass}>
               <span className="mb-1.5 block">Ingreso desde</span>
               <input type="date" value={desde} onChange={(e) => { setDesde(e.target.value); setPagina(1) }} className={controlClass} />
@@ -530,7 +618,8 @@ export default function TrabajadoresPage() {
                 <th className="px-4 py-3">Codigo</th>
                 <th className="px-4 py-3">Identificacion</th>
                 <th className="px-4 py-3">Trabajador</th>
-                <th className="px-4 py-3">Feria actual</th>
+                <th className="px-4 py-3">Tipo</th>
+                <th className="px-4 py-3">Feria o sector</th>
                 <th className="px-4 py-3">Ingreso</th>
                 <th className="px-4 py-3">Salud</th>
                 <th className="px-4 py-3">Estado</th>
@@ -539,22 +628,22 @@ export default function TrabajadoresPage() {
             <tbody className="divide-y divide-neutral-100">
               {cargando ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-neutral-500">
+                  <td colSpan={8} className="px-4 py-10 text-center text-neutral-500">
                     <Loader2 className="mx-auto h-6 w-6 animate-spin" />
                   </td>
                 </tr>
               ) : filas.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-neutral-500">
+                  <td colSpan={8} className="px-4 py-10 text-center text-neutral-500">
                     No hay trabajadores con estos filtros
                   </td>
                 </tr>
               ) : (
                 filas.map((t) => (
                   <tr
-                    key={t.id}
-                    onClick={() => void abrirDetalle(t.id)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') void abrirDetalle(t.id) }}
+                    key={`${t.origen}-${t.id}`}
+                    onClick={() => abrirFila(t)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') abrirFila(t) }}
                     tabIndex={0}
                     className="cursor-pointer transition hover:bg-primary-50/40 focus:bg-primary-50/40 focus:outline-none"
                   >
@@ -565,10 +654,14 @@ export default function TrabajadoresPage() {
                     <td className="px-4 py-3 font-medium text-neutral-900">
                       {t.persona.apellidos}, {t.persona.nombres}
                     </td>
+                    <td className="px-4 py-3 text-neutral-700">
+                      {t.origen === 'feria' && <p>Feria</p>}
+                      {t.es_trabajador_triunfo && <DistintivoTrabajadorTriunfo compacto className="whitespace-nowrap" />}
+                    </td>
                     <td className="px-4 py-3 text-neutral-700">{t.feria_actual ? nombreFeria(t.feria_actual) : '—'}</td>
                     <td className="px-4 py-3 text-neutral-700">{dia(t.fecha_ingreso)}</td>
-                    <td className="px-4 py-3">
-                      {t.salud.asignada ? <Badge variant="info">Asignada</Badge> : <Badge variant="neutral">No</Badge>}
+                    <td className="px-4 py-3" title={t.salud.detalle}>
+                      <Badge variant={t.salud.asignada ? 'info' : 'neutral'}>{textoSalud(t)}</Badge>
                     </td>
                     <td className="px-4 py-3">{badgeEstado(t.estado)}</td>
                   </tr>

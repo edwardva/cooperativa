@@ -27,9 +27,9 @@ import { useEffect, useMemo, useRef } from 'react'
 import type { ComponentType } from 'react'
 import { Routes, Route, matchPath, useLocation, useNavigate } from 'react-router-dom'
 import type { Location } from 'react-router-dom'
-import { X } from 'lucide-react'
+import { ArrowLeft, X } from 'lucide-react'
 import { create } from 'zustand'
-import { useAuthStore } from '../../store/authStore'
+import { useAuthStore, usePermissions } from '../../store/authStore'
 
 import DashboardPage from '../../pages/DashboardPage'
 import { ParametrosPage } from '../../pages/ParametrosPage'
@@ -41,7 +41,6 @@ import { TablerosPage } from '../../pages/TablerosPage'
 import { TiposPrestamoPage } from '../../pages/TiposPrestamoPage'
 import { ReportesPage } from '../../pages/ReportesPage'
 import { SemanasColectaPage } from '../../pages/SemanasColectaPage'
-import { ImpresionPage } from '../../pages/ImpresionPage'
 import { SociosPage } from '../../pages/SociosPage'
 import { AhorroPage } from '../../pages/AhorroPage'
 import FunerariaPage from '../../pages/FunerariaPage'
@@ -57,6 +56,7 @@ import TrabajadoresPage from '../../pages/TrabajadoresPage'
 import SaludFeriaPage from '../../pages/SaludFeriaPage'
 import PersonaFichaPage from '../../pages/PersonaFichaPage'
 import AuditoriaPage from '../../pages/AuditoriaPage'
+import ConsultaServiciosPage from '../../pages/ConsultaServiciosPage'
 
 export const MAX_PESTANAS = 8
 
@@ -81,12 +81,12 @@ const PANTALLAS: Pantalla[] = [
   { patron: '/funeraria', titulo: 'Funeraria', Componente: FunerariaPage },
   { patron: '/salud/pago-feria', titulo: 'Salud por Feria', Componente: SaludFeriaPage },
   { patron: '/salud', titulo: 'Salud', Componente: SaludPage },
+  { patron: '/consulta', titulo: 'Consulta', Componente: ConsultaServiciosPage },
   { patron: '/asambleas', titulo: 'Asambleas', Componente: AsambleasPage },
   { patron: '/multas', titulo: 'Multas', Componente: MultasPage },
   { patron: '/fondo', titulo: 'Fondo trabajadores', Componente: FondoPage },
   { patron: '/morosidad', titulo: 'Morosidad', Componente: MorosidadPage },
   { patron: '/reportes', titulo: 'Reportes', Componente: ReportesPage },
-  { patron: '/impresion', titulo: 'Impresión', Componente: ImpresionPage },
   { patron: '/semanas-colecta', titulo: 'Semanas Colecta', Componente: SemanasColectaPage },
   { patron: '/ferias', titulo: 'Sectores y ferias', Componente: FeriasPage },
   { patron: '/tipos-cuenta', titulo: 'Tipos de Cuenta', Componente: TiposCuentaPage },
@@ -185,6 +185,8 @@ export function BarraPestanas() {
   const usuarioId = useAuthStore((s) => s.user?.id)
 
   if (pestanas.length === 0) return null
+  // `idx` lo lleva el enrutador: 0 es la primera pantalla de la sesión
+  const hayAnterior = ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0
 
   const cerrar = (clave: string) => {
     const p = pestanas.find((x) => x.clave === clave)
@@ -211,6 +213,17 @@ export function BarraPestanas() {
   return (
     <div className="barra-pestanas border-b border-neutral-200 bg-white/70 px-2 backdrop-blur-sm sm:px-4">
       <div className="flex items-end gap-1 overflow-x-auto pt-2" role="tablist">
+        {/* Retroceder, siempre en el mismo sitio (pedido del 20/12) */}
+        <button
+          type="button"
+          onClick={() => navigate(-1)}
+          disabled={!hayAnterior}
+          title="Volver a la pantalla anterior"
+          className="mb-1 mr-1 inline-flex flex-shrink-0 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-sm font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Volver
+        </button>
         {pestanas.map((p) => {
           const esActiva = p.clave === activa
           return (
@@ -261,9 +274,16 @@ export function AreaDeTrabajo() {
   const { pestanas, activa } = usePestanas()
   const usuarioId = useAuthStore((s) => s.user?.id)
   const restaurado = useRef(false)
+  // Todo lleva a /dashboard al entrar; quien no lo tiene (consultor) va a lo suyo
+  const { hasPermission } = usePermissions()
+  const sinDashboard = !hasPermission('dashboard', 'read') && hasPermission('consulta_servicios', 'read')
 
   // Cada cambio de dirección abre o activa su pestaña
   useEffect(() => {
+    if (sinDashboard && location.pathname === '/dashboard') {
+      navigate('/consulta', { replace: true })
+      return
+    }
     const estado = usePestanas.getState()
     let lista = estado.pestanas
 
@@ -304,7 +324,7 @@ export function AreaDeTrabajo() {
     }
     estado.poner(lista, clave)
     guardar(usuarioId, lista)
-  }, [location, navigate, usuarioId])
+  }, [location, navigate, usuarioId, sinDashboard])
 
   const marcarSucia = useMemo(
     () => (clave: string) => {

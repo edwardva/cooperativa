@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Search, Bell, KeyRound, LogOut, ChevronDown, Moon, Sun, Menu, Loader2 } from 'lucide-react'
+import { KeyRound, LogOut, ChevronDown, Moon, Sun, Menu, Loader2 } from 'lucide-react'
 import { useAuthStore } from '@/store/authStore'
+import { BuscadorPersonas } from './BuscadorPersonas'
 import { Modal } from '../ui/Modal'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
@@ -41,20 +42,11 @@ export const Header = ({ onOpenMobileMenu }: HeaderProps) => {
       setGuardandoClave(false)
     }
   }
-  const [searchQuery, setSearchQuery] = useState('')
   const { tema, alternarTema } = useTema()
 
   const handleLogout = async () => {
     await logout()
     navigate('/login')
-  }
-
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (searchQuery.trim()) {
-      // TODO: Implementar búsqueda global
-      console.log('Buscar:', searchQuery)
-    }
   }
 
   return (
@@ -69,19 +61,7 @@ export const Header = ({ onOpenMobileMenu }: HeaderProps) => {
           <Menu className="w-5 h-5" />
         </button>
 
-        {/* Search Bar */}
-        <form onSubmit={handleSearch} className="min-w-0 flex-1 max-w-2xl">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-neutral-400" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar socio, préstamo, acuerdo..."
-              className="w-full pl-10 pr-4 py-2 bg-neutral-50 border border-neutral-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-            />
-          </div>
-        </form>
+        <BuscadorPersonas />
 
         {/* Right Section */}
         <div className="flex flex-shrink-0 items-center gap-1 sm:gap-4">
@@ -93,15 +73,6 @@ export const Header = ({ onOpenMobileMenu }: HeaderProps) => {
             title={tema === 'nocturno' ? 'Tema diurno' : 'Tema nocturno'}
           >
             {tema === 'nocturno' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-          </button>
-
-          {/* Notifications */}
-          <button
-            className="relative hidden p-2 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 rounded-lg transition-colors sm:block"
-            aria-label="Notificaciones"
-          >
-            <Bell className="w-5 h-5" />
-            <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-error-600 rounded-full ring-2 ring-white"></span>
           </button>
 
           {/* User Menu */}

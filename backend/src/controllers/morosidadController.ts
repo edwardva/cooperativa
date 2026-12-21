@@ -16,7 +16,7 @@ import { revisarMorosidad, SEMANAS } from '../services/morosidadService';
 import { atrasoPorSocio } from '../services/atrasoSociosService';
 import { responderError } from '../utils/responderError';
 import { BadRequestError, NotFoundError } from '../middleware/errorHandler';
-import { hoyDia } from '../utils/fechaDia';
+import { fechaDia, hoyDia } from '../utils/fechaDia';
 import { etiquetaFeria } from '../services/trabajadoresService';
 
 /** dd/mm/aaaa, que es como la lee el cajero */
@@ -150,14 +150,27 @@ export const reactivarSocio = async (req: Request, res: Response): Promise<void>
   }
 };
 
-/** GET /api/morosidad/historial?socio_id=&limit= */
+/** GET /api/morosidad/historial?socio_id=&desde=&hasta=&limit= */
 export const historialMorosidad = async (req: Request, res: Response): Promise<void> => {
   try {
     const socioId = req.query.socio_id ? Number(req.query.socio_id) : undefined;
-    const limit = Math.min(Number(req.query.limit) || 200, 1000);
+    const { desde, hasta } = req.query;
+    for (const dia of [desde, hasta]) if (dia) fechaDia(String(dia), 'La fecha');
+    // Con fechas se trae todo lo de ese rango; sin fechas, lo último
+    const limit = Math.min(Number(req.query.limit) || (desde || hasta ? 5000 : 200), 5000);
 
     const filas = await prisma.historialEstadoSocio.findMany({
-      where: socioId ? { socio_id: socioId } : {},
+      where: {
+        ...(socioId ? { socio_id: socioId } : {}),
+        ...(desde || hasta
+          ? {
+              fecha: {
+                ...(desde ? { gte: new Date(`${String(desde)}T00:00:00.000-04:00`) } : {}),
+                ...(hasta ? { lte: new Date(`${String(hasta)}T23:59:59.999-04:00`) } : {}),
+              },
+            }
+          : {}),
+      },
       orderBy: { fecha: 'desc' },
       take: limit,
       include: {

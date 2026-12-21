@@ -128,6 +128,9 @@ export interface TipoCuentaAhorro {
   descripcion?: string;
   /** En que moneda se lleva el ahorro de este tipo de cuenta */
   moneda: 'bs' | 'usd';
+  estado?: boolean;
+  _count?: { cuentas: number };
+  created_at?: string;
 }
 
 export interface AperturaCuentaData {
@@ -219,6 +222,24 @@ export const obtenerTiposCuenta = async (): Promise<ApiResponse<TipoCuentaAhorro
 export const obtenerTodosTiposCuenta = async (): Promise<ApiResponse<TipoCuentaAhorro[]>> => {
   const response = await apiClient.get<ApiResponse<TipoCuentaAhorro[]>>('/ahorro/tipos-cuenta/todos');
   return response.data;
+};
+
+/** La moneda sólo se elige al crear el tipo */
+export const crearTipoCuenta = async (datos: {
+  codigo: string;
+  nombre: string;
+  descripcion?: string | null;
+  moneda: 'bs' | 'usd';
+}): Promise<ApiResponse<TipoCuentaAhorro>> => (await apiClient.post('/tipos-cuenta', datos)).data;
+
+export const actualizarTipoCuenta = async (
+  id: number,
+  datos: { nombre?: string; descripcion?: string | null; estado?: boolean }
+): Promise<ApiResponse<TipoCuentaAhorro>> => (await apiClient.put(`/tipos-cuenta/${id}`, datos)).data;
+
+/** Lo desactiva; con cuentas abiertas el servidor no lo permite */
+export const desactivarTipoCuenta = async (id: number): Promise<void> => {
+  await apiClient.delete(`/tipos-cuenta/${id}`);
 };
 
 /**

@@ -41,6 +41,9 @@ const money = (v: number | string | null | undefined, dec = 4): string =>
 const fechaHora = (iso: string | null): string =>
   iso ? new Date(iso).toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' }) : '—'
 
+/** Tasa que la cooperativa escribe cada semana para cobrar los servicios (17/12) */
+const CLAVE_TASA_SEMANAL = 'TASA_SEMANAL_USD_BS'
+
 export const ParametrosPage = () => {
   // Toda impresion pasa por la vista previa (pedido de la cooperativa, 16/11)
   const [vistaPrevia, setVistaPrevia] = useState(false)
@@ -133,6 +136,9 @@ export const ParametrosPage = () => {
     )
   }, [parametros, busqueda])
 
+  const parametroSemanal = parametros.find((p) => p.clave === CLAVE_TASA_SEMANAL)
+  const tasaSemanal = Number(parametroSemanal?.valor ?? 0) || 0
+
   const filasImpresion = filtrados.map((p) => [
     p.clave,
     p.valor,
@@ -165,7 +171,7 @@ export const ParametrosPage = () => {
             </div>
             <div>
               <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
-                Tasa de cambio BCV
+                Tasa de cambio BCV (del día)
               </p>
               {cargandoTasa ? (
                 <Loader2 className="mt-2 h-5 w-5 animate-spin text-neutral-400" />
@@ -277,10 +283,18 @@ export const ParametrosPage = () => {
         )}
       </Card>
 
+      {/* ================= TASA DE LA SEMANA ================= */}
+      <TasaSemanal
+        parametro={parametroSemanal}
+        tasaDia={Number(tasa?.vigente ?? 0)}
+        puedeEditar={puedeEditar}
+        onGuardado={() => void cargar()}
+      />
+
       {/* ================= COBRO SEMANAL ================= */}
       <CobroSemanal
         parametros={parametros}
-        tasa={Number(tasa?.vigente ?? 0)}
+        tasa={tasaSemanal > 0 ? tasaSemanal : Number(tasa?.vigente ?? 0)}
         puedeEditar={puedeEditar}
         onGuardado={() => void cargar()}
       />
@@ -432,12 +446,126 @@ export const ParametrosPage = () => {
 }
 
 /**
+ * Tasa de la semana (17/12).
+ *
+ * La cooperativa la escribe, normalmente los lunes, y con ella se cobran ahorro,
+ * funeraria, salud y salud por feria. No vence: vale hasta que escriban otra. El
+ * resto de los movimientos sigue con la tasa del día, que se sincroniza sola.
+ */
+const TasaSemanal = ({
+  parametro,
+  tasaDia,
+  puedeEditar,
+  onGuardado,
+}: {
+  parametro: Parametro | undefined
+  tasaDia: number
+  puedeEditar: boolean
+  onGuardado: () => void
+}) => {
+  const [escrito, setEscrito] = useState<string | null>(null)
+  const [guardando, setGuardando] = useState(false)
+  const [aviso, setAviso] = useState<{ tipo: 'ok' | 'error'; texto: string } | null>(null)
+
+  if (!parametro) return null
+
+  const vigente = Number(parametro.valor) || 0
+  const nueva = Number(escrito ?? '')
+  const valida = escrito !== null && Number.isFinite(nueva) && nueva > 0
+
+  const guardar = async () => {
+    if (!valida || guardando) return
+    // Un dígito de más o de menos cobraría mal a todos los socios
+    const variacion = tasaDia > 0 ? Math.abs(nueva - tasaDia) / tasaDia : 0
+    if (
+      variacion > 0.15 &&
+      !window.confirm(
+        `La tasa ${money(nueva)} se aleja ${Math.round(variacion * 100)}% de la del día (${money(tasaDia)}). ¿Guardarla?`
+      )
+    )
+      return
+
+    setGuardando(true)
+    setAviso(null)
+    try {
+      const r = await parametrosService.actualizarParametro(parametro.id, { valor: String(nueva) })
+      if (!r.success) throw new Error('No fue posible guardar la tasa')
+      setEscrito(null)
+      setAviso({ tipo: 'ok', texto: 'Tasa de la semana guardada: vale desde el próximo cobro.' })
+      onGuardado()
+    } catch (err) {
+      setAviso({ tipo: 'error', texto: getErrorMessage(err) || 'No fue posible guardar la tasa' })
+    } finally {
+      setGuardando(false)
+    }
+  }
+
+  return (
+    <Card className="p-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Tasa de la semana</p>
+          {vigente > 0 ? (
+            <>
+              <p className="mt-1 text-3xl font-bold text-neutral-900">
+                {money(vigente)} <span className="text-lg font-normal text-neutral-500">Bs/USD</span>
+              </p>
+              <p className="mt-1 text-sm text-neutral-500">Cargada {fechaHora(parametro.updated_at)}</p>
+            </>
+          ) : (
+            <p className="mt-1 text-sm font-medium text-amber-700">
+              Sin cargar: por ahora se cobra con la tasa del día.
+            </p>
+          )}
+          <p className="mt-2 text-sm text-neutral-600">
+            Con ella se cobran ahorro, funeraria, salud y salud por feria. Vale hasta que se escriba otra.
+            Préstamos y demás movimientos usan la tasa del día.
+          </p>
+        </div>
+        {puedeEditar && (
+          <div className="flex items-end gap-2">
+            <label className="text-xs font-medium text-neutral-600">
+              <span className="mb-1 block">Nueva tasa (Bs/USD)</span>
+              <input
+                type="number"
+                min={0}
+                step="0.0001"
+                value={escrito ?? ''}
+                onChange={(e) => setEscrito(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && void guardar()}
+                placeholder={tasaDia > 0 ? String(tasaDia) : ''}
+                className={`${controlClass} max-w-[10rem] text-right tabular-nums`}
+              />
+            </label>
+            <Button onClick={() => void guardar()} disabled={!valida || guardando}>
+              {guardando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Guardar
+            </Button>
+          </div>
+        )}
+      </div>
+      {aviso && (
+        <p
+          className={`mt-3 rounded-lg border px-3 py-2 text-sm ${
+            aviso.tipo === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {aviso.texto}
+        </p>
+      )}
+    </Card>
+  )
+}
+
+/**
  * Cobro semanal por socio, desglosado (pedido del 15/12).
  *
  * Lo que paga el socio cada semana por funeraria y salud lo fijan esas
  * entidades y cambia seguido. Las tarifas ya eran parámetros, pero sueltas en
- * la tabla con su clave técnica: aquí se ven juntas, en $ y en Bs a la tasa del
- * día, con el total que suman. Colecta las lee al cobrar, así que un cambio
+ * la tabla con su clave técnica: aquí se ven juntas, en $ y en Bs a la tasa de
+ * la semana, con el total que suman. Colecta las lee al cobrar, así que un cambio
  * vale desde el próximo cobro.
  */
 const RENGLONES_COBRO = [
@@ -523,7 +651,7 @@ const CobroSemanal = ({
             <tr className="border-b border-neutral-200 text-xs uppercase tracking-wide text-neutral-500">
               <th className="py-2 pr-4 text-left font-medium">Servicio</th>
               <th className="py-2 pr-4 text-right font-medium">USD por semana</th>
-              <th className="py-2 text-right font-medium">Bs a la tasa del día</th>
+              <th className="py-2 text-right font-medium">Bs a la tasa de la semana</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-100">
@@ -558,7 +686,7 @@ const CobroSemanal = ({
         </table>
       </div>
       <p className="mt-2 text-xs text-neutral-500">
-        Total de un socio con un acuerdo de funeraria y uno de salud. Tasa del día: {money(tasa, 2)} Bs/USD.
+        Total de un socio con un acuerdo de funeraria y uno de salud, a {money(tasa, 4)} Bs/USD.
       </p>
 
       {aviso && (

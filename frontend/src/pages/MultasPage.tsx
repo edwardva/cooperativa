@@ -18,6 +18,9 @@ import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { esReversableHoy } from '../utils/reversoDelDia'
 import { PrintableListado } from '../components/print/PrintableListado'
+import { BotonImprimirListado } from '../components/print/BotonImprimirListado'
+import { FiltroFechas } from '../components/ui/FiltroFechas'
+import { textoRango } from '../utils/rangoFechas'
 import * as multasService from '../services/multasService'
 import type { FormaPagoMulta, MultaPagada, SocioMulta } from '../services/multasService'
 import * as sociosService from '../services/sociosService'
@@ -251,6 +254,7 @@ export default function MultasPage() {
           onCerrarVistaPrevia={() => setVistaPrevia(false)}
           titulo={`Recibo de multa N° ${recibo.id}`}
           subtitulo="Multa por inasistencia a asamblea"
+          tituloFiltros="Datos del recibo"
           filtros={[
             { label: 'Socio', value: `${recibo.socio?.apellido ?? ''}, ${recibo.socio?.nombre ?? ''}` },
             { label: 'Expediente', value: recibo.socio?.codigo_socio ?? '' },
@@ -439,6 +443,31 @@ export default function MultasPage() {
                   className={control}
                 />
               </label>
+              <BotonImprimirListado
+                disabled={deudores.length === 0}
+                preparar={() => ({
+                  titulo: `Multas por cobrar ${ano ?? ''}`,
+                  subtitulo: 'Inasistencia a asambleas',
+                  filtros: [
+                    { label: 'Año', value: String(ano ?? '') },
+                    ...(busqueda.trim() ? [{ label: 'Búsqueda', value: busqueda.trim() }] : []),
+                  ],
+                  resumenes: [
+                    { label: 'Socios', value: String(deudores.length) },
+                    { label: 'Por cobrar', value: `${money(deudores.length * (parametros?.monto_bs ?? 0))} Bs` },
+                  ],
+                  columnas: ['Expediente', 'Socio', 'Cédula', 'Sector o feria', 'Estado', 'Multa Bs'],
+                  columnasMayusculas: ['Socio'],
+                  filas: deudores.map((d) => [
+                    d.codigo_socio,
+                    `${d.apellido}, ${d.nombre}`,
+                    d.cedula,
+                    d.ubicacion ? d.ubicacion.direccion || d.ubicacion.nombre || d.ubicacion.codigo : '',
+                    d.estado,
+                    money(parametros?.monto_bs),
+                  ]),
+                })}
+              />
             </div>
             {sinMonto && (
               <p className="mt-3 text-sm text-amber-700">
@@ -508,14 +537,39 @@ export default function MultasPage() {
       {pestana === 'cobradas' && (
         <div className="space-y-4 print:hidden">
           <Card className="flex flex-wrap items-end gap-3 p-4">
-            <label className="text-sm">
-              <span className="mb-1 block font-medium text-neutral-700">Desde</span>
-              <input type="date" value={desde} max={hasta} onChange={(e) => setDesde(e.target.value)} className={control} />
-            </label>
-            <label className="text-sm">
-              <span className="mb-1 block font-medium text-neutral-700">Hasta</span>
-              <input type="date" value={hasta} min={desde} max={hoyISO} onChange={(e) => setHasta(e.target.value)} className={control} />
-            </label>
+            <FiltroFechas
+              valor={{ desde, hasta }}
+              onCambiar={(r) => {
+                setDesde(r.desde)
+                setHasta(r.hasta)
+              }}
+            />
+            <BotonImprimirListado
+              disabled={!pagos?.pagos.length}
+              preparar={() => ({
+                titulo: 'Multas cobradas',
+                subtitulo: `Cobradas del ${textoRango({ desde, hasta })}`,
+                filtros: [{ label: 'Fechas', value: textoRango({ desde, hasta }) }],
+                resumenes: [
+                  { label: 'Cobradas', value: String(pagos?.cantidad ?? 0) },
+                  { label: 'Total', value: `${money(pagos?.total_bs)} Bs · $${money(pagos?.total_usd)}` },
+                ],
+                columnas: ['N°', 'Fecha', 'Expediente', 'Socio', 'Año', 'Forma de pago', 'Estado', 'Bs', 'USD'],
+                columnasMayusculas: ['Socio'],
+                filas: (pagos?.pagos ?? []).map((p) => [
+                  String(p.id),
+                  new Date(p.fecha_pago).toLocaleString('es-VE'),
+                  p.socio?.codigo_socio ?? '',
+                  `${p.socio?.apellido ?? ''}, ${p.socio?.nombre ?? ''}`,
+                  String(p.ano),
+                  [nombreForma(p.forma_pago), p.referencia].filter(Boolean).join(' '),
+                  p.estado === 'pagada' ? 'Pagada' : 'Reversada (no suma)',
+                  money(p.monto_bs),
+                  money(p.monto_usd),
+                ]),
+                totales: ['TOTAL', '', '', '', '', '', '', money(pagos?.total_bs), money(pagos?.total_usd)],
+              })}
+            />
             {pagos && (
               <p className="ml-auto text-sm text-neutral-600">
                 {pagos.cantidad} cobrada(s) · <MontoBs bs={pagos.total_bs} usd={pagos.total_usd} />

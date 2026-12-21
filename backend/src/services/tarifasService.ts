@@ -40,6 +40,12 @@ export const PARAMETROS_COLECTA = {
     porDefecto: 0.96,
     descripcion: 'Cuota semanal del servicio de salud, en USD',
   },
+  // La escribe la cooperativa cada semana (17/12). En 0 se usa la del día.
+  TASA_SEMANAL_USD_BS: {
+    porDefecto: 0,
+    descripcion:
+      'Tasa de la semana (Bs/USD) para cobrar ahorro, funeraria, salud y salud por feria (0 = usar la tasa del día)',
+  },
   MAX_SEMANAS_ADELANTO: {
     porDefecto: 10,
     descripcion: 'Semanas que se pueden adelantar antes de advertir al cajero',

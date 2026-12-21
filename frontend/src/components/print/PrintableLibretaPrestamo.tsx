@@ -24,14 +24,12 @@
  * GEOMETRIA y COLUMNAS, nada mas.
  */
 
-import { useEffect } from 'react'
-import { createPortal } from 'react-dom'
-import { MarcoVistaPrevia } from './MarcoVistaPrevia'
+import { LibretaParaImprimir } from './LibretaParaImprimir'
+import type { TextoHoja } from './pdfLibreta'
+import { esReversableHoy as esDeHoy } from '../../utils/reversoDelDia'
 import type { PrestamoDetalle } from '../../services/prestamosService'
 import {
   HOJA_LIBRETA,
-  TextoLibreta,
-  estilosHojaLibreta,
   fechaLibreta,
   fechaMovimientoLibreta,
   montoLibreta,
@@ -54,6 +52,7 @@ interface Renglon {
   numero: string
   item: number
   fecha: string
+  de_hoy: boolean
   monto_bs: number
   monto_usd: number
   abono_bs: number
@@ -118,6 +117,8 @@ export const renglonesLibretaPrestamo = (p: PrestamoDetalle): Renglon[] => {
       numero,
       item: 0,
       fecha: fechaLibreta(p.fecha_desembolso),
+      // Fecha sin hora: se compara el día tal cual
+      de_hoy: fechaLibreta(p.fecha_desembolso) === fechaMovimientoLibreta(new Date().toISOString()),
       monto_bs: financiadoBs,
       monto_usd: financiadoUsd,
       abono_bs: 0,
@@ -143,6 +144,7 @@ export const renglonesLibretaPrestamo = (p: PrestamoDetalle): Renglon[] => {
       numero,
       item: i + 1,
       fecha: fechaMovimientoLibreta(a.fecha_abono),
+      de_hoy: esDeHoy(a.fecha_abono),
       monto_bs: 0,
       monto_usd: 0,
       abono_bs: abonoBs,
@@ -160,90 +162,53 @@ interface Props {
   prestamo: PrestamoDetalle
   /** movimientos: "Actualizar Libreta"; encabezado: "Encabezado Libreta" */
   modo: 'movimientos' | 'encabezado'
-  vistaPrevia?: boolean
   onCerrarVistaPrevia?: () => void
 }
 
-export const PrintableLibretaPrestamo = ({ prestamo, modo, vistaPrevia = false, onCerrarVistaPrevia }: Props) => {
-  useEffect(() => {
-    document.body.classList.add('print-portal-active')
-    return () => document.body.classList.remove('print-portal-active')
-  }, [])
-
-  const hoja = HOJA_LIBRETA[modo]
+export const PrintableLibretaPrestamo = ({ prestamo, modo, onCerrarVistaPrevia }: Props) => {
   const renglones = renglonesLibretaPrestamo(prestamo)
-  const paginas: Renglon[][] = []
-  for (let i = 0; i < renglones.length; i += GEOMETRIA.filasPorHoja) {
-    paginas.push(renglones.slice(i, i + GEOMETRIA.filasPorHoja))
-  }
-
   const s = prestamo.socio
-  const lineasEncabezado = [
+  const encabezado: TextoHoja[] = [
     `Asociado:${s.codigo_socio}`,
     `Fecha_Ing:${fechaLibreta(s.fecha_inscripcion ?? null)}`,
     `Apellidos:${s.apellido.toUpperCase()}`,
     `Nombres:${s.nombre.toUpperCase()}`,
     `Cedula:${s.cedula}`,
-  ]
+  ].map((texto, i) => ({
+    x: GEOMETRIA.encabezado.x,
+    base: GEOMETRIA.encabezado.primeraLinea + i * GEOMETRIA.encabezado.paso,
+    letra: GEOMETRIA.encabezado.letra,
+    texto,
+  }))
 
-  return createPortal(
-    <div className={`libreta-print-host${vistaPrevia ? ' en-vista-previa' : ''}`}>
-      <MarcoVistaPrevia
-        activa={vistaPrevia}
-        titulo={`Libreta del préstamo ${prestamo.numero_prestamo}: ${modo === 'encabezado' ? 'encabezado' : 'movimientos'}`}
-        onCerrar={onCerrarVistaPrevia}
-        anchoHoja={`calc(${hoja.ancho}pt + 64px)`}
-      >
-        <style>{estilosHojaLibreta(hoja)}</style>
-
-        {modo === 'encabezado' ? (
-          <div className="libreta-hoja">
-            {lineasEncabezado.map((texto, i) => (
-              <TextoLibreta
-                key={i}
-                x={GEOMETRIA.encabezado.x}
-                base={GEOMETRIA.encabezado.primeraLinea + i * GEOMETRIA.encabezado.paso}
-                letra={GEOMETRIA.encabezado.letra}
-                anchoHoja={hoja.ancho}
-              >
-                {texto}
-              </TextoLibreta>
-            ))}
-          </div>
-        ) : (
-          paginas.map((filas, p) => (
-            <div key={p} className="libreta-hoja">
-              {p === 0 &&
-                TITULOS.map(([x, titulo]) => (
-                  <TextoLibreta
-                    key={`t-${x}`}
-                    x={x}
-                    base={GEOMETRIA.titulos}
-                    letra={GEOMETRIA.letra}
-                    anchoHoja={hoja.ancho}
-                  >
-                    {titulo}
-                  </TextoLibreta>
-                ))}
-              {filas.map((r, i) =>
-                COLUMNAS.map((c, j) => (
-                  <TextoLibreta
-                    key={`${i}-${j}`}
-                    x={c.x}
-                    base={GEOMETRIA.primeraFila + i * GEOMETRIA.paso}
-                    letra={GEOMETRIA.letra}
-                    alinear={c.alinear}
-                    anchoHoja={hoja.ancho}
-                  >
-                    {c.valor(r)}
-                  </TextoLibreta>
-                ))
-              )}
-            </div>
-          ))
-        )}
-      </MarcoVistaPrevia>
-    </div>,
-    document.body
+  return (
+    <LibretaParaImprimir
+      titulo={`Libreta del préstamo ${prestamo.numero_prestamo}: ${modo === 'encabezado' ? 'encabezado' : 'movimientos'}`}
+      hoja={HOJA_LIBRETA[modo]}
+      ajusteId={`prestamo-${modo}`}
+      onCerrar={onCerrarVistaPrevia}
+      {...(modo === 'encabezado'
+        ? { encabezado }
+        : {
+            movimientos: {
+              filas: renglones.map((r) => ({
+                fecha: r.fecha,
+                detalle: r.item === 0 ? 'Entrega' : `Cuota ${r.item}`,
+                monto: `Bs ${montoLibreta(r.item === 0 ? r.monto_bs : r.abono_bs + r.interes_bs)}`,
+                deHoy: r.de_hoy,
+              })),
+              filasPorHoja: GEOMETRIA.filasPorHoja,
+              titulos: TITULOS.map(([x, texto]) => ({ x, base: GEOMETRIA.titulos, letra: GEOMETRIA.letra, texto })),
+              dibujar: (indice, linea) =>
+                COLUMNAS.map((c) => ({
+                  x: c.x,
+                  base: GEOMETRIA.primeraFila + linea * GEOMETRIA.paso,
+                  letra: GEOMETRIA.letra,
+                  alinear: c.alinear,
+                  texto: c.valor(renglones[indice]!),
+                })),
+            },
+          })}
+    />
   )
 }

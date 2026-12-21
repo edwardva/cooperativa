@@ -1,5 +1,7 @@
 # Motor de Impresión - Documentación
 
+> **20/12/2026:** la pantalla «Impresión» se quitó porque sólo mostraba recibos de ejemplo. El servicio sigue en uso: las fichas de acuerdo de Funeraria y Salud lo llaman. Los recibos se imprimen desde cada módulo.
+
 ## 📋 Resumen Ejecutivo
 
 Se implementó el **Motor de Impresión** como parte de la Fase 1 del proyecto Cooperativa el Triunfo. Este módulo permite generar tickets térmicos de 80mm, notas de operación y carnets de socios con formato optimizado para impresoras térmicas.
@@ -42,7 +44,7 @@ Controlador REST con validación Zod para:
 - Tracking de usuario, módulo, y longitud del contenido
 - Registro de ID de referencia (ticket/nota/carnet)
 
-### 3. Frontend Page (`ImpresionPage.tsx`)
+### 3. Frontend Page (`ImpresionPage.tsx`) — retirada el 20/12/2026
 Interfaz moderna para gestión de impresiones:
 
 #### Características UI:

@@ -35,6 +35,7 @@ import { Printer, RotateCcw, Search } from 'lucide-react'
 import { AvisoAbono } from './AvisoAbono'
 import { EnlaceHistorial, HistorialRapidoModal, type ConsultaHistorial } from './HistorialRapido'
 import { agruparPorAcuerdo, fechaCorta } from './presentacion'
+import { capitalDeCuota, cobroDeAbono } from './abonoPrestamo'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import type {
@@ -83,13 +84,16 @@ interface Props {
   onLibreta: (modo: 'movimientos' | 'encabezado') => void
   imprimiendoLibreta: boolean
 
-  /** Lleva a los movimientos del dia, que es donde se reversa */
+  /** Abre el reverso, que pregunta el expediente (19/12) */
   onReverso: () => void
+  puedeReversar: boolean
   /** Abono a cada préstamo (03/12): lo escrito y cómo cambiarlo */
   abonoPrestamo: (p: Cobrable) => string
   onAbonoPrestamo: (p: Cobrable, valor: string) => void
-  /** Suma de los abonos a préstamo, en dólares */
+  /** Suma de los abonos a préstamo con su interés, en dólares */
   totalPrestamos: number
+  /** Qué parte de esa suma es interés */
+  interesPrestamos: number
   onCobrar: () => void
   cobrando: boolean
   puedeCobrar: boolean
@@ -190,7 +194,7 @@ export const ColectaClasica = ({
   adicionalAhorro, onAdicionalAhorro,
   paquete, tasa, totalUsd, totalBs,
   onLibreta, imprimiendoLibreta,
-  onReverso, abonoPrestamo, onAbonoPrestamo, totalPrestamos, onCobrar, cobrando, puedeCobrar,
+  onReverso, puedeReversar, abonoPrestamo, onAbonoPrestamo, totalPrestamos, interesPrestamos, onCobrar, cobrando, puedeCobrar,
 }: Props) => {
   // Ventanita con los ultimos movimientos de lo que se clica (09/11)
   const [historial, setHistorial] = useState<ConsultaHistorial | null>(null)
@@ -260,11 +264,12 @@ export const ColectaClasica = ({
           </Button>
           {/* Siempre visible: en la pantalla nueva estaba dentro de otra
               pestaña, y por eso la cooperativa lo daba por escondido */}
-          {/* Lleva a lo cobrado hoy a ESTE socio: no a todo el dia (07/11) */}
-          <Button variant="outline" onClick={onReverso} disabled={!socio}>
-            <RotateCcw className="h-4 w-4" />
-            Reverso
-          </Button>
+          {puedeReversar && (
+            <Button variant="outline" onClick={onReverso}>
+              <RotateCcw className="h-4 w-4" />
+              Reverso
+            </Button>
+          )}
           {/* Act. Libreta y Enc. Libreta del sistema actual */}
           <Button
             variant="outline"
@@ -430,7 +435,9 @@ export const ColectaClasica = ({
               {prestamos.length === 0 ? (
                 <Vacio columnas={8} />
               ) : (
-                prestamos.map((p: Cobrable) => (
+                prestamos.map((p: Cobrable) => {
+                  const cobro = cobroDeAbono(p, abonoPrestamo(p))
+                  return (
                   <tr key={p.referencia_id} className="odd:bg-neutral-50/60">
                     <Td>
                       <EnlaceHistorial onClick={() => setHistorial({ servicio: 'prestamo', id: p.referencia_id })}>
@@ -449,7 +456,7 @@ export const ColectaClasica = ({
                         {p.monto_sugerido_usd != null && p.monto_sugerido_usd > 0 && (
                           <button
                             type="button"
-                            onClick={() => onAbonoPrestamo(p, String(p.monto_sugerido_usd))}
+                            onClick={() => onAbonoPrestamo(p, String(capitalDeCuota(p)))}
                             title="Cuota de hoy: capital de la cuota más el interés corrido y la mora"
                             className="rounded border border-neutral-300 px-1.5 py-0.5 text-[11px] text-neutral-700 hover:bg-neutral-100"
                           >
@@ -464,12 +471,19 @@ export const ColectaClasica = ({
                           onChange={(e) => onAbonoPrestamo(p, e.target.value)}
                           aria-label={`Abono al préstamo ${p.numero_pagare ?? p.titulo}`}
                           placeholder="otro monto"
+                          title="Lo que abona al capital: el interés de hoy se suma aparte"
                           className="w-24 rounded border border-neutral-300 px-2 py-0.5 text-right text-xs tabular-nums outline-none focus:border-primary-500"
                         />
                       </div>
+                      {cobro.interes > 0 && (
+                        <p className="mt-0.5 text-[11px] tabular-nums text-neutral-600">
+                          + interés {money(cobro.interes)} = <strong>{money(cobro.total)}</strong>
+                        </p>
+                      )}
                     </td>
                   </tr>
-                ))
+                  )
+                })
               )}
             </tbody>
           </table>
@@ -677,6 +691,8 @@ export const ColectaClasica = ({
                 </Td>
                 <Td>
                   <span className="text-xs text-neutral-500">
+                    {interesPrestamos > 0 &&
+                      `Abono ${money(totalPrestamos - interesPrestamos)} + interés ${money(interesPrestamos)}. `}
                     {semanas === 0
                       ? 'Solo se cobra lo abonado: sin semanas ni servicios'
                       : 'Para cobrar sólo el préstamo, ponga 0 semanas'}

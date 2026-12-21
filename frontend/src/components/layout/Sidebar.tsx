@@ -23,12 +23,12 @@ import {
   CalendarCheck,
   Calculator,
   Smartphone,
-  Printer,
   Shield,
   HardHat,
   ScrollText,
   Gavel,
-  HandCoins
+  HandCoins,
+  Search
 } from 'lucide-react'
 import logo from '@/logoR.png'
 
@@ -42,7 +42,7 @@ interface NavItem {
 }
 
 const navigationItems: NavItem[] = [
-  { name: 'Dashboard', path: '/dashboard', icon: Home },
+  { name: 'Dashboard', path: '/dashboard', icon: Home, modulo: 'dashboard' },
   { name: 'Tableros', path: '/tableros', icon: BarChart3, modulo: 'dashboard' },
   { name: 'Socios', path: '/socios', icon: Users, modulo: 'socios' },
 
@@ -55,6 +55,8 @@ const navigationItems: NavItem[] = [
   { name: 'Cajero Digital', path: '/cajero-digital', icon: Smartphone, modulo: 'colecta' },
   { name: 'Funeraria', path: '/funeraria', icon: Shield, modulo: 'funeraria' },
   { name: 'Salud', path: '/salud', icon: HeartPulse, modulo: 'salud' },
+  // Sólo lectura, para las oficinas: titular, beneficiarios y semana pagada
+  { name: 'Consulta', path: '/consulta', icon: Search, modulo: 'consulta_servicios' },
   { name: 'Salud por Feria', path: '/salud/pago-feria', icon: HeartPulse, modulo: 'salud_feria' },
   { name: 'Asambleas', path: '/asambleas', icon: CalendarCheck, modulo: 'asambleas' },
   // Multas por inasistencia a asamblea: se cobran aparte de la colecta
@@ -63,7 +65,6 @@ const navigationItems: NavItem[] = [
   { name: 'Fondo trabajadores', path: '/fondo', icon: HandCoins, modulo: 'fondo' },
   { name: 'Morosidad', path: '/morosidad', icon: AlertTriangle, modulo: 'socios' },
   { name: 'Reportes', path: '/reportes', icon: FileDown, modulo: 'reportes' },
-  { name: 'Impresión', path: '/impresion', icon: Printer, modulo: 'impresion' },
   { name: 'Semanas Colecta', path: '/semanas-colecta', icon: Calendar, modulo: 'semanas_colecta' },
   { name: 'Sectores y ferias', path: '/ferias', icon: MapPin, modulo: 'ubicaciones' },
   { name: 'Tipos de Cuenta', path: '/tipos-cuenta', icon: CreditCard, modulo: 'tipos_cuenta' },

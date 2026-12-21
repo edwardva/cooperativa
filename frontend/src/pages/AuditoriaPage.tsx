@@ -10,6 +10,8 @@ import { Fragment, useCallback, useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight, Loader2, ScrollText, Search } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
+import { BotonImprimirListado, type HojaListado } from '../components/print/BotonImprimirListado'
+import { textoRango } from '../utils/rangoFechas'
 import apiClient, { getErrorMessage } from '../services/api'
 
 interface Registro {
@@ -82,6 +84,42 @@ export default function AuditoriaPage() {
   useEffect(() => {
     void cargar()
   }, [cargar])
+
+  /** Como mucho 2.000: un mes entero de auditoría son miles de hojas */
+  const prepararListado = async (): Promise<HojaListado> => {
+    const params = Object.fromEntries(Object.entries(aplicados).filter(([, v]) => v.trim() !== ''))
+    const filas: Registro[] = []
+    for (let page = 1; page <= Math.min(20, Math.ceil(total / 100)); page++) {
+      const r = await apiClient.get('/auditoria', { params: { ...params, page, limit: 100 } })
+      filas.push(...(r.data.data as Registro[]))
+    }
+    const caja = opciones.cajas.find((c) => String(c.id) === aplicados.caja)
+    return {
+      titulo: 'Auditoría',
+      subtitulo: 'Quién hizo qué y cuándo',
+      filtros: [
+        { label: 'Fechas', value: textoRango(aplicados) },
+        ...(aplicados.usuario ? [{ label: 'Usuario', value: aplicados.usuario }] : []),
+        ...(caja ? [{ label: 'Caja', value: caja.nombre }] : []),
+        ...(aplicados.modulo ? [{ label: 'Módulo', value: aplicados.modulo }] : []),
+        ...(aplicados.accion ? [{ label: 'Acción', value: aplicados.accion }] : []),
+        ...(aplicados.registro_id ? [{ label: 'Registro', value: aplicados.registro_id }] : []),
+      ],
+      resumenes: [{ label: 'Registros', value: String(filas.length) }],
+      columnas: ['Fecha', 'Usuario', 'Caja', 'Módulo', 'Acción', 'Registro'],
+      filas: filas.map((r) => [
+        new Date(r.created_at).toLocaleString('es-VE'),
+        r.usuario ? `${r.usuario.nombre_completo} (${r.usuario.username})` : 'Proceso automático',
+        r.caja?.codigo ?? '—',
+        r.modulo,
+        r.accion,
+        String(r.registro_id ?? '—'),
+      ]),
+      ...(total > filas.length
+        ? { nota: `Salen los ${filas.length} más recientes de ${total}. Acote las fechas para imprimir el resto.` }
+        : {}),
+    }
+  }
 
   const buscar = () => {
     setPagina(1)
@@ -165,9 +203,9 @@ export default function AuditoriaPage() {
             </thead>
             <tbody className="divide-y divide-neutral-100">
               {cargando ? (
-                <tr><td colSpan={7} className="px-4 py-10 text-center"><Loader2 className="mx-auto h-6 w-6 animate-spin text-neutral-400" /></td></tr>
+                <tr><td colSpan={8} className="px-4 py-10 text-center"><Loader2 className="mx-auto h-6 w-6 animate-spin text-neutral-400" /></td></tr>
               ) : registros.length === 0 ? (
-                <tr><td colSpan={7} className="px-4 py-10 text-center text-neutral-500">Sin registros con estos filtros</td></tr>
+                <tr><td colSpan={8} className="px-4 py-10 text-center text-neutral-500">Sin registros con estos filtros</td></tr>
               ) : (
                 registros.map((r) => (
                   <Fragment key={r.id}>
@@ -183,7 +221,7 @@ export default function AuditoriaPage() {
                     </tr>
                     {abierto === r.id && (
                       <tr>
-                        <td colSpan={7} className="bg-neutral-50 px-4 py-4">
+                        <td colSpan={8} className="bg-neutral-50 px-4 py-4">
                           <div className="flex flex-col gap-4 lg:flex-row">
                             <Json titulo="Valores anteriores" valor={r.datos_antes} />
                             <Json titulo="Valores nuevos" valor={r.datos_despues} />
@@ -199,6 +237,7 @@ export default function AuditoriaPage() {
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 px-4 py-3 text-sm text-neutral-600">
           <span>{total} registro(s)</span>
+          <BotonImprimirListado disabled={total === 0} preparar={prepararListado} />
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" disabled={pagina <= 1} onClick={() => setPagina((x) => x - 1)}>Anterior</Button>
             <span>Pagina {pagina} de {paginas}</span>

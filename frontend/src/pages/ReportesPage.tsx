@@ -11,6 +11,7 @@ import { useSearchParams } from 'react-router-dom'
 import { AlertTriangle, CalendarRange, DollarSign, Eye, FileSpreadsheet, FileText, HardHat, HeartPulse, ListChecks, Loader2, Wallet } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
+import { BotonImprimirListado } from '../components/print/BotonImprimirListado'
 import { getErrorMessage } from '../services/api'
 import { usePermissions } from '../store/authStore'
 import { useEnterNavigation } from '../hooks/useEnterNavigation'
@@ -42,36 +43,41 @@ const hoy = new Date()
 const hoyISO = `${hoy.getFullYear()}-${pad(hoy.getMonth() + 1)}-${pad(hoy.getDate())}`
 const inicioMes = `${hoyISO.slice(0, 8)}01`
 
-const TIPO_PERIODO: Campo = {
-  nombre: 'tipo', etiqueta: 'Periodicidad', tipo: 'select',
-  opciones: [{ valor: 'mensual', texto: 'Mensual' }, { valor: 'semanal', texto: 'Semanal' }],
-}
-
 const REPORTES: Definicion[] = [
   {
     clave: 'ferias-pendientes',
     titulo: 'Ferias pendientes de pago de salud',
-    descripcion: 'Que ferias pagaron la salud del periodo, cuales deben y cuanto.',
+    descripcion: 'Que debe cada feria por la salud de sus socios hasta la semana que se elija.',
     icono: HeartPulse,
-    campos: [TIPO_PERIODO, { nombre: 'anio', etiqueta: 'Año', tipo: 'numero' }, { nombre: 'numero', etiqueta: 'Mes o semana', tipo: 'numero' }],
-    inicial: { tipo: 'mensual', anio: String(hoy.getFullYear()), numero: String(hoy.getMonth() + 1) },
+    campos: [
+      { nombre: 'numero', etiqueta: 'Hasta la semana', tipo: 'numero', ayuda: 'Vacio: la semana en curso' },
+      { nombre: 'anio', etiqueta: 'Año', tipo: 'numero', ayuda: 'Vacio: el año en curso' },
+    ],
+    inicial: {},
   },
   {
     clave: 'pagos-salud',
     titulo: 'Pagos de salud por feria',
-    descripcion: 'Un renglon por trabajador pagado, con feria, periodo, estado y referencia.',
+    descripcion: 'Un renglon por pago masivo, con feria, socios, montos, referencia y estado.',
     icono: ListChecks,
     campos: [
       { nombre: 'feria_id', etiqueta: 'Feria', tipo: 'feria' },
-      TIPO_PERIODO,
-      { nombre: 'anio', etiqueta: 'Año', tipo: 'numero' },
-      { nombre: 'numero', etiqueta: 'Mes o semana', tipo: 'numero', ayuda: 'Vacio: todo el año' },
-      { nombre: 'estado', etiqueta: 'Estado', tipo: 'select', opciones: [{ valor: '', texto: 'Todos' }, { valor: 'vigente', texto: 'Pagados' }, { valor: 'anulado', texto: 'Anulados' }] },
-      { nombre: 'desde', etiqueta: 'Pagado desde', tipo: 'fecha' },
-      { nombre: 'hasta', etiqueta: 'Pagado hasta', tipo: 'fecha' },
-      { nombre: 'trabajador', etiqueta: 'Trabajador', tipo: 'texto', ayuda: 'Codigo, cedula o apellido' },
+      {
+        nombre: 'estado',
+        etiqueta: 'Estado',
+        tipo: 'select',
+        opciones: [
+          { valor: '', texto: 'Todos' },
+          { valor: 'vigente', texto: 'Vigentes' },
+          { valor: 'sin_referencia', texto: 'Sin referencia' },
+          { valor: 'reversado', texto: 'Reversados' },
+        ],
+      },
+      { nombre: 'desde', etiqueta: 'Registrado desde', tipo: 'fecha' },
+      { nombre: 'hasta', etiqueta: 'Registrado hasta', tipo: 'fecha' },
+      { nombre: 'busqueda', etiqueta: 'Buscar', tipo: 'texto', ayuda: 'Referencia, expediente, cedula o nombre' },
     ],
-    inicial: { tipo: 'mensual', anio: String(hoy.getFullYear()) },
+    inicial: {},
   },
   {
     clave: 'trabajadores-feria',
@@ -95,7 +101,9 @@ const REPORTES: Definicion[] = [
         { valor: 'cobrados', texto: 'Cobrados' },
         { valor: 'emitidos', texto: 'Todos los emitidos' },
       ],
-    }],
+    },
+    { nombre: 'desde', etiqueta: 'Desde', tipo: 'fecha', ayuda: 'Cuando se otorgo, solicito o termino de pagar' },
+    { nombre: 'hasta', etiqueta: 'Hasta', tipo: 'fecha' }],
     inicial: { vista: 'por_cobrar' },
   },
   {
@@ -294,6 +302,13 @@ export const ReportesPage = () => {
     feriasService.obtenerUbicaciones().then((r) => r.success && r.data && setFerias(r.data)).catch(() => undefined)
   }, [])
 
+  useEffect(() => {
+    if (!REPORTES.some((r) => r.clave === pedido)) return
+    setSeleccion(pedido as ClaveReporte)
+    setReporte(null)
+    setError('')
+  }, [pedido])
+
   const elegir = (clave: ClaveReporte) => {
     setSeleccion(clave)
     setReporte(null)
@@ -333,7 +348,7 @@ export const ReportesPage = () => {
       <div>
         <h1 className="text-2xl font-semibold text-neutral-900">Reportes</h1>
         <p className="mt-1 text-sm text-neutral-500">
-          Vea el reporte en pantalla y exportelo a Excel o PDF con los mismos datos y totales.
+          Vea el reporte en pantalla, imprimalo o exportelo a Excel o PDF con los mismos datos y totales.
         </p>
       </div>
 
@@ -418,9 +433,23 @@ export const ReportesPage = () => {
 
       {reporte && (
         <div className="space-y-4">
-          <div>
-            <p className="text-lg font-semibold text-neutral-900">{reporte.titulo}</p>
-            {reporte.subtitulo && <p className="text-sm text-neutral-500">{reporte.subtitulo}</p>}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-lg font-semibold text-neutral-900">{reporte.titulo}</p>
+              {reporte.subtitulo && <p className="text-sm text-neutral-500">{reporte.subtitulo}</p>}
+            </div>
+            <BotonImprimirListado
+              disabled={reporte.filas.length === 0}
+              preparar={() => ({
+                titulo: reporte.titulo,
+                subtitulo: reporte.subtitulo ?? '',
+                tituloFiltros: 'Reporte',
+                filtros: [{ label: 'Registros', value: String(reporte.filas.length) }],
+                resumenes: reporte.totales.map((t) => ({ label: t.etiqueta, value: String(celda(t.valor)) })),
+                columnas: reporte.columnas,
+                filas: reporte.filas.map((f) => f.map((v) => String(celda(v)))),
+              })}
+            />
           </div>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             {reporte.totales.map((t) => (
@@ -449,7 +478,7 @@ export const ReportesPage = () => {
             </div>
             {reporte.filas.length > MAXIMO_EN_PANTALLA && (
               <p className="border-t border-neutral-200 px-4 py-3 text-sm text-neutral-600">
-                Se muestran {MAXIMO_EN_PANTALLA} de {reporte.filas.length} filas. Excel y PDF incluyen todas.
+                Se muestran {MAXIMO_EN_PANTALLA} de {reporte.filas.length} filas. La hoja impresa, Excel y PDF incluyen todas.
               </p>
             )}
           </Card>

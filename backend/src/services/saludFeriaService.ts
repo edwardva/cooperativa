@@ -30,7 +30,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { redondear } from './cobroSemanalService';
 import { leerParametroNumerico, periodicidadSaludFeria } from './tarifasService';
-import { resolverTasa } from './tasaCambioService';
+import { resolverTasaSemanal } from './tasaCambioService';
 import { BadRequestError } from '../middleware/errorHandler';
 import {
   etiquetaRango,
@@ -367,7 +367,7 @@ export const feriasPendientesDelPeriodo = async (db: Db, ref: PeriodoSaludRef) =
       select: { id: true, codigo: true, nombre: true, direccion: true, responsable: true, telefono: true, estado: true },
     }),
     leerParametroNumerico('TARIFA_SALUD_TRABAJADOR_USD'),
-    resolverTasa(),
+    resolverTasaSemanal(),
   ]);
 
   const filas = [];

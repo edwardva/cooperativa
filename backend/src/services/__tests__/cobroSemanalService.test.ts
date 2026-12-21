@@ -6,6 +6,7 @@
 
 import {
   armarPaquete,
+  repartirBs,
   resumirServicio,
   semanasParaPonerseAlDia,
   semanasMinimasSocioNuevo,
@@ -409,5 +410,39 @@ describe('semanasMinimasSocioNuevo (regla del 15/12)', () => {
     expect(
       semanasMinimasSocioNuevo({ fechaInscripcion: new Date('2015-03-02T00:00:00Z'), tieneCobros: false, pendientes: 1, actual })
     ).toBe(0);
+  });
+});
+
+describe('céntimos del total en bolívares (17/12)', () => {
+  const acuerdos = [crearAcuerdo('funeraria'), crearAcuerdo('salud')];
+
+  it('una semana completa da lo mismo que Parámetros: 1,74 x 939,56', () => {
+    const p = armarPaquete({ semanas: 1, acuerdos, tarifas: TARIFAS, tasa: 939.56, cuentaAhorroId: 9 });
+    expect(p.totales.total_usd).toBe(1.74);
+    expect(p.totales.total_bs).toBe(1634.83);
+    const t = p.totales;
+    expect(Math.round((t.ahorro_bs + t.funeraria_bs + t.salud_bs) * 100) / 100).toBe(1634.83);
+  });
+
+  it('el adicional en Bs se suma exacto, sin alterar el reparto', () => {
+    const p = armarPaquete({
+      semanas: 1, acuerdos, tarifas: TARIFAS, tasa: 939.56, cuentaAhorroId: 9, ahorroAdicionalBs: 100.55,
+    });
+    expect(p.totales.total_bs).toBe(1735.38);
+    expect(p.renglones[0]!.monto_bs).toBe(128.74);
+  });
+
+  it('para cualquier tasa y cantidad de semanas, el total es dólares por tasa', () => {
+    for (const tasa of [820.1, 939.32, 939.5581, 939.9151, 1000.0049]) {
+      for (let semanas = 1; semanas <= 15; semanas++) {
+        const { totales } = armarPaquete({ semanas, acuerdos, tarifas: TARIFAS, tasa, cuentaAhorroId: 9 });
+        expect(totales.total_bs).toBe(Math.round(totales.total_usd * tasa * 100) / 100);
+      }
+    }
+  });
+
+  it('un renglón en 0 no recibe céntimos', () => {
+    expect(repartirBs([0.96, 0, 0, 0.75], 939.56)[1]).toBe(0);
+    expect(repartirBs([], 939.56)).toEqual([]);
   });
 });

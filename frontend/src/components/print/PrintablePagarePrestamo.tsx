@@ -20,7 +20,7 @@
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { MarcoVistaPrevia } from './MarcoVistaPrevia'
-import logo from '@/logoR.png'
+import { EncabezadoImpresion } from './EncabezadoImpresion'
 import { nombreEnMayusculas } from '../../utils/formatters'
 import type { PrestamoDetalle } from '../../services/prestamosService'
 
@@ -74,23 +74,20 @@ export const PrintablePagarePrestamo = ({ prestamo, vistaPrevia = false, onCerra
         `}</style>
 
         {/* Encabezado: como el viejo, número, monto y fecha arriba a la derecha */}
-        <div className="flex items-start justify-between gap-4 border-b-2 border-neutral-300 pb-3">
-          <div className="flex items-center gap-3">
-            <img src={logo} alt="Cooperativa el Triunfo" className="h-12 w-auto object-contain" />
-            <div>
-              <div className="text-sm font-bold uppercase tracking-wide">Cooperativa el Triunfo, R.L.</div>
-              <div className="text-xs text-neutral-600">Ahorro y Crédito</div>
+        <EncabezadoImpresion
+          titulo="Pagaré"
+          subtitulo="Ahorro y Crédito"
+          detalles={
+            <div className="text-xs text-neutral-900">
+              <div className="text-base font-bold">PAGARÉ N° {prestamo.numero_prestamo}</div>
+              <div>
+                MONTO: <span className="font-semibold">{usd(monto)}</span>
+                {!enDivisas && tasa > 0 && ` (${bs(monto * tasa)})`}
+              </div>
+              <div>Fecha: {fecha(prestamo.fecha_desembolso ?? prestamo.fecha_solicitud)}</div>
             </div>
-          </div>
-          <div className="text-right text-xs">
-            <div className="text-base font-bold">PAGARÉ N° {prestamo.numero_prestamo}</div>
-            <div>
-              MONTO: <span className="font-semibold">{usd(monto)}</span>
-              {!enDivisas && tasa > 0 && ` (${bs(monto * tasa)})`}
-            </div>
-            <div>Fecha: {fecha(prestamo.fecha_desembolso ?? prestamo.fecha_solicitud)}</div>
-          </div>
-        </div>
+          }
+        />
 
         <p className="mt-3 text-center text-xs font-semibold uppercase tracking-wide">Datos del préstamo</p>
         <table className="pagare-tabla mt-1">

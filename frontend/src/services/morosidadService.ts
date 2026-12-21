@@ -59,9 +59,12 @@ export const revisarMorosidad = async (aplicar: boolean): Promise<Respuesta<Resu
   return data
 }
 
-export const historialMorosidad = async (socioId?: number): Promise<Respuesta<FilaHistorial[]>> => {
+export const historialMorosidad = async (rango: {
+  desde: string
+  hasta: string
+}): Promise<Respuesta<FilaHistorial[]>> => {
   const { data } = await apiClient.get('/morosidad/historial', {
-    params: socioId ? { socio_id: socioId } : undefined,
+    params: { desde: rango.desde || undefined, hasta: rango.hasta || undefined },
   })
   return data
 }

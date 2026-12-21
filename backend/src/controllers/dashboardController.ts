@@ -2,6 +2,8 @@ import type { Request, Response } from 'express';
 import { prisma } from '../lib/prisma';
 import { logger } from '../utils/logger';
 import { indicadores } from '../services/indicadoresService';
+import { resolverTasa } from '../services/tasaCambioService';
+import { redondear } from '../services/cobroSemanalService';
 
 // ============================================
 // INTERFACES
@@ -19,15 +21,24 @@ interface EstadisticasDashboard {
     cuentas_activas: number;
     total_saldo_usd: number;
     total_saldo_bs: number;
+    /** Lo guardado en cuentas en bolívares, en bolívares */
+    saldo_cuentas_bs: number;
+    /** Lo guardado en cuentas en divisas, en dólares */
+    saldo_cuentas_usd: number;
   };
   prestamos: {
+    /** Vigentes: activos y morosos */
     total_activos: number;
+    en_solicitud: number;
+    /** Lo que deben hoy (capital e interés), en dólares y a la tasa del día */
     monto_total_usd: number;
     monto_total_bs: number;
   };
   colectas: {
     hoy: number;
     semana: number;
+    hoy_bs: number;
+    hoy_usd: number;
   };
   funeraria: {
     total_acuerdos: number;
@@ -81,13 +92,17 @@ export const obtenerEstadisticasDashboard = async (_req: Request, res: Response)
       cuentasAhorroActivas,
       saldosAhorro,
       
-      // Préstamos (cuando se implemente)
-      // totalPrestamosActivos,
-      // montosPrestamos,
-      
-      // Colectas (cuando se implemente el módulo)
-      // colectasHoy,
-      // colectasSemana,
+      ahorroBs,
+      ahorroDivisas,
+
+      // Préstamos
+      prestamosVigentes,
+      prestamosEnSolicitud,
+      tasaDelDia,
+
+      // Colectas
+      colectasHoy,
+      colectasSemana,
       
       // Funeraria
       totalFuneraria,
@@ -123,6 +138,31 @@ export const obtenerEstadisticasDashboard = async (_req: Request, res: Response)
         },
         where: { estado: true }
       }),
+      prisma.cuentaAhorro.aggregate({
+        _sum: { saldo_bs: true },
+        where: { estado: true, tipo_cuenta: { moneda: 'bs' } },
+      }),
+      prisma.cuentaAhorro.aggregate({
+        _sum: { saldo_usd: true },
+        where: { estado: true, tipo_cuenta: { moneda: 'usd' } },
+      }),
+
+      // Préstamos: la deuda se lleva en dólares
+      prisma.prestamo.aggregate({
+        _count: { _all: true },
+        _sum: { saldo_capital_usd: true, saldo_interes_usd: true },
+        where: { estado: { in: ['activo', 'moroso'] } },
+      }),
+      prisma.prestamo.count({ where: { estado: { in: ['solicitado', 'aprobado'] } } }),
+      resolverTasa(),
+
+      // Colectas: las reversadas no cuentan
+      prisma.colecta.aggregate({
+        _count: { _all: true },
+        _sum: { monto_total_bs: true, monto_total_usd: true },
+        where: { reversada: false, fecha_colecta: { gte: inicioHoy } },
+      }),
+      prisma.colecta.count({ where: { reversada: false, fecha_colecta: { gte: inicioSemana } } }),
       
       // Funeraria
       prisma.acuerdoFuneraria.count(),
@@ -134,6 +174,10 @@ export const obtenerEstadisticasDashboard = async (_req: Request, res: Response)
       prisma.acuerdoSalud.count({ where: { estado: 'activo' } }),
       prisma.acuerdoSalud.count({ where: { estado: 'suspendido' } }),
     ]);
+
+    const deudaUsd = redondear(
+      Number(prestamosVigentes._sum.saldo_capital_usd ?? 0) + Number(prestamosVigentes._sum.saldo_interes_usd ?? 0)
+    );
 
     const estadisticas: EstadisticasDashboard = {
       socios: {
@@ -147,15 +191,20 @@ export const obtenerEstadisticasDashboard = async (_req: Request, res: Response)
         cuentas_activas: cuentasAhorroActivas,
         total_saldo_usd: Number(saldosAhorro._sum.saldo_usd || 0),
         total_saldo_bs: Number(saldosAhorro._sum.saldo_bs || 0),
+        saldo_cuentas_bs: Number(ahorroBs._sum.saldo_bs || 0),
+        saldo_cuentas_usd: Number(ahorroDivisas._sum.saldo_usd || 0),
       },
       prestamos: {
-        total_activos: 0, // TODO: Implementar cuando exista módulo de préstamos
-        monto_total_usd: 0,
-        monto_total_bs: 0,
+        total_activos: prestamosVigentes._count._all,
+        en_solicitud: prestamosEnSolicitud,
+        monto_total_usd: deudaUsd,
+        monto_total_bs: redondear(deudaUsd * tasaDelDia.tasa),
       },
       colectas: {
-        hoy: 0, // TODO: Implementar cuando exista módulo de colecta
-        semana: 0,
+        hoy: colectasHoy._count._all,
+        semana: colectasSemana,
+        hoy_bs: Number(colectasHoy._sum.monto_total_bs || 0),
+        hoy_usd: Number(colectasHoy._sum.monto_total_usd || 0),
       },
       funeraria: {
         total_acuerdos: totalFuneraria,

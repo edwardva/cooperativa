@@ -1,11 +1,13 @@
 /**
- * Conciliación de caja (pedido del 15/12, la hacen todos los días).
+ * Cuadre de caja (pedido del 15/12 como "conciliación", lo hacen todos los días).
  *
- * A la izquierda, lo cobrado desde el último cierre por tipo (ahorro,
- * funeraria, salud, reintegros, capital e interés de préstamos). A la derecha,
- * lo que el cajero tiene en físico, renglón por renglón: medio de pago, monto,
- * referencia y justificación. Todo se corrige hasta cerrar la caja; al cerrar,
- * los renglones quedan unidos al cierre. Se imprime desde aquí.
+ * Arriba, lo cobrado según el sistema; abajo, el dinero que el cajero tiene de
+ * verdad, renglón por renglón: medio de pago, monto, referencia y
+ * justificación. La diferencia dice si cuadra, falta o sobra.
+ *
+ * La misma ventana sirve para un cierre ya hecho (`cierreId`, 19/12): ahí se
+ * puede seguir corrigiendo lo contado y las observaciones, y cada cambio queda
+ * anotado con quién lo hizo. Los cobros no se tocan.
  */
 import { useCallback, useEffect, useState } from 'react'
 import { Loader2, Pencil, Plus, Printer, Save, Trash2, X } from 'lucide-react'
@@ -19,6 +21,7 @@ import type {
   MedioConciliacion,
 } from '../../services/colectaService'
 import { getErrorMessage } from '../../services/api'
+import { ListadoCobros } from './ListadoCobros'
 import { PrintableConciliacionCaja } from '../print/PrintableConciliacionCaja'
 
 const money = (n: number) => n.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -58,8 +61,14 @@ export const ConciliacionCaja = ({
   open,
   onClose,
   onCerrarCaja,
+  cierreId = null,
+  onCambio,
 }: {
   open: boolean
+  /** Un cierre ya hecho; sin él, la caja abierta */
+  cierreId?: number | null
+  /** Se corrigió algo */
+  onCambio?: () => void
   onClose: () => void
   /** Pasa al cierre de caja con la conciliación ya hecha */
   onCerrarCaja?: () => void
@@ -73,26 +82,38 @@ export const ConciliacionCaja = ({
   const [guardando, setGuardando] = useState(false)
   const [imprimiendo, setImprimiendo] = useState(false)
 
+  const [observaciones, setObservaciones] = useState('')
+
   const cargar = useCallback(async () => {
     setCargando(true)
     setError('')
     try {
-      const r = await colectaService.obtenerConciliacion()
+      const r = await (cierreId ? colectaService.obtenerCierre(cierreId) : colectaService.obtenerConciliacion())
       if (r.success) setDatos(r.data)
     } catch (err) {
       setError(getErrorMessage(err) || 'No fue posible cargar la conciliación')
     } finally {
       setCargando(false)
     }
-  }, [])
+  }, [cierreId])
 
   useEffect(() => {
     if (open) void cargar()
     else {
       setEditandoId(null)
       setNuevo(borradorVacio())
+      // Que al abrir otro cierre no se vea un instante el anterior
+      setDatos(null)
     }
   }, [open, cargar])
+
+  const cierre = datos?.cierre ?? null
+  const observacionesGuardadas = cierre?.observaciones ?? ''
+  useEffect(() => setObservaciones(observacionesGuardadas), [observacionesGuardadas, cierre?.id])
+
+  const editable = !cierre || cierre.editable
+  // Al corregir un cierre hay que decir de dónde es el dinero
+  const listo = (b: Borrador) => montoValido(b) && (!cierre || b.justificacion.trim() !== '')
 
   const ejecutar = async (accion: () => Promise<unknown>) => {
     setGuardando(true)
@@ -100,6 +121,7 @@ export const ConciliacionCaja = ({
     try {
       await accion()
       await cargar()
+      onCambio?.()
       return true
     } catch (err) {
       setError(getErrorMessage(err) || 'No fue posible guardar')
@@ -110,8 +132,8 @@ export const ConciliacionCaja = ({
   }
 
   const agregar = async () => {
-    if (!montoValido(nuevo)) return
-    if (await ejecutar(() => colectaService.crearIngresoConciliacion(aEntrada(nuevo)))) setNuevo(borradorVacio())
+    if (!listo(nuevo)) return
+    if (await ejecutar(() => colectaService.crearIngresoConciliacion({ ...aEntrada(nuevo), cierre_id: cierre?.id ?? null }))) setNuevo(borradorVacio())
   }
 
   const empezarEdicion = (i: IngresoConciliacion) => {
@@ -126,7 +148,7 @@ export const ConciliacionCaja = ({
   }
 
   const guardarEdicion = async () => {
-    if (editandoId === null || !montoValido(edicion)) return
+    if (editandoId === null || !listo(edicion)) return
     if (await ejecutar(() => colectaService.actualizarIngresoConciliacion(editandoId, aEntrada(edicion)))) {
       setEditandoId(null)
     }
@@ -191,7 +213,7 @@ export const ConciliacionCaja = ({
         <input
           value={b.justificacion}
           maxLength={1000}
-          placeholder="De dónde viene este ingreso"
+          placeholder={cierre ? 'De dónde es ese dinero (obligatorio)' : 'De dónde viene este ingreso'}
           onChange={(e) => set({ ...b, justificacion: e.target.value })}
           onKeyDown={(e) => e.key === 'Enter' && alEnter()}
           className={control}
@@ -209,9 +231,11 @@ export const ConciliacionCaja = ({
         open={open}
         onClose={onClose}
         size="xl"
-        title="Conciliación de caja"
+        title={cierreId ? `Cierre de caja #${cierreId}` : 'Cuadrar caja (conciliación)'}
         description={
-          datos
+          cierre && datos
+            ? `${datos.cajero}${cierre.caja ? ` · ${cierre.caja}` : ''} · cerrada el ${new Date(cierre.fecha_cierre).toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' })} · ${datos.cantidad_transacciones} cobro(s) · tasa ${money(datos.tasa)} Bs/USD`
+            : datos
             ? `${datos.cantidad_transacciones} operación(es) desde el último cierre · tasa del día ${money(datos.tasa)} Bs/USD`
             : undefined
         }
@@ -220,7 +244,12 @@ export const ConciliacionCaja = ({
             <Button variant="outline" onClick={onClose}>
               Cerrar
             </Button>
-            <Button variant="outline" onClick={() => setImprimiendo(true)} disabled={!datos}>
+            <Button
+              variant="outline"
+              onClick={() => setImprimiendo(true)}
+              // Se imprime lo guardado, no lo que está a medio escribir
+              disabled={!datos || observaciones.trim() !== observacionesGuardadas}
+            >
               <Printer className="h-4 w-4" />
               Imprimir
             </Button>
@@ -240,6 +269,12 @@ export const ConciliacionCaja = ({
           </div>
         ) : datos ? (
           <div className="space-y-5">
+            {!cierre && (
+              <p className="rounded-lg bg-sky-50 px-3 py-2 text-sm text-sky-900">
+                Sirve para comprobar que el dinero que tiene en la caja es el mismo que cobró en el sistema. Anote lo que
+                contó (efectivo, pago móvil, punto...) y abajo verá si cuadra, si falta o si sobra.
+              </p>
+            )}
             {/* Lo cobrado según el sistema */}
             <section>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Cobrado según el sistema</h3>
@@ -274,11 +309,20 @@ export const ConciliacionCaja = ({
               </table>
             </section>
 
+            <section>
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">
+                {cierre ? 'Cobros de este cierre' : 'Cobros sin cerrar'}
+              </h3>
+              <ListadoCobros movimientos={datos.movimientos} />
+            </section>
+
             {/* Lo que hay en físico */}
             <section>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Ingresos en físico</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Dinero contado</h3>
               <p className="mt-0.5 text-xs text-neutral-500">
-                Anote cada ingreso con su medio y la justificación. Se puede corregir todo hasta cerrar la caja.
+                {cierre
+                  ? 'Si faltó o sobró dinero, anótelo o corríjalo aquí y diga de dónde era. Queda registrado quién hizo el cambio.'
+                  : 'Anote cada ingreso con su medio y la justificación. También se puede corregir después de cerrar la caja.'}
               </p>
               <div className="mt-2 overflow-x-auto">
                 <table className="min-w-full text-sm">
@@ -301,7 +345,7 @@ export const ConciliacionCaja = ({
                               type="button"
                               title="Guardar"
                               onClick={() => void guardarEdicion()}
-                              disabled={guardando || !montoValido(edicion)}
+                              disabled={guardando || !listo(edicion)}
                               className="rounded p-1.5 text-primary-700 hover:bg-primary-100 disabled:opacity-40"
                             >
                               <Save className="h-4 w-4" />
@@ -325,6 +369,7 @@ export const ConciliacionCaja = ({
                           <td className="py-2 pr-2">{i.referencia}</td>
                           <td className="py-2 pr-2">{i.justificacion}</td>
                           <td className="py-2 text-right whitespace-nowrap">
+                            {editable && (<>
                             <button
                               type="button"
                               title="Modificar"
@@ -343,20 +388,21 @@ export const ConciliacionCaja = ({
                             >
                               <Trash2 className="h-4 w-4" />
                             </button>
+                            </>)}
                           </td>
                         </tr>
                       )
                     )}
                     {/* Renglón nuevo */}
-                    <tr>
+                    {editable && (<tr>
                       {campos(nuevo, setNuevo, () => void agregar())}
                       <td className="py-1.5 text-right">
-                        <Button size="sm" onClick={() => void agregar()} disabled={guardando || !montoValido(nuevo)}>
+                        <Button size="sm" onClick={() => void agregar()} disabled={guardando || !listo(nuevo)}>
                           {guardando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
                           Agregar
                         </Button>
                       </td>
-                    </tr>
+                    </tr>)}
                   </tbody>
                 </table>
               </div>
@@ -384,7 +430,7 @@ export const ConciliacionCaja = ({
               </div>
               <div className="space-y-1 rounded-lg border border-neutral-200 p-3 text-sm">
                 <div className="flex justify-between">
-                  <span className="text-neutral-700">Total en físico</span>
+                  <span className="text-neutral-700">Dinero contado</span>
                   <span className="font-semibold tabular-nums">{money(datos.total_fisico_bs)} Bs</span>
                 </div>
                 <div className="flex justify-between">
@@ -405,6 +451,54 @@ export const ConciliacionCaja = ({
                 </div>
               </div>
             </section>
+
+            {cierre && (
+              <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <label className="block text-sm font-medium text-neutral-700">
+                  <span className="mb-1 block">Observaciones del cierre</span>
+                  <textarea
+                    value={observaciones}
+                    maxLength={1000}
+                    rows={3}
+                    readOnly={!editable}
+                    onChange={(e) => setObservaciones(e.target.value)}
+                    className={control}
+                  />
+                  {editable && observaciones.trim() !== observacionesGuardadas && (
+                    <Button
+                      size="sm"
+                      className="mt-2"
+                      disabled={guardando}
+                      onClick={() =>
+                        void ejecutar(() =>
+                          colectaService.guardarObservacionesCierre(cierre.id, observaciones.trim() || null)
+                        )
+                      }
+                    >
+                      <Save className="h-4 w-4" />
+                      Guardar observaciones
+                    </Button>
+                  )}
+                </label>
+                <div className="text-sm">
+                  <p className="mb-1 font-medium text-neutral-700">Cambios después de cerrar</p>
+                  {cierre.cambios.length === 0 ? (
+                    <p className="text-neutral-500">Ninguno</p>
+                  ) : (
+                    <ul className="max-h-40 space-y-1.5 overflow-y-auto">
+                      {cierre.cambios.map((c) => (
+                        <li key={c.id} className="text-neutral-800">
+                          {c.detalle}
+                          <span className="block text-xs text-neutral-500">
+                            {c.usuario} · {new Date(c.fecha).toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' })}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </section>
+            )}
           </div>
         ) : null}
       </Modal>

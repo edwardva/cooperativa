@@ -9,7 +9,7 @@
  * nuevas traen el encabezado de las columnas impreso de fabrica, asi que aqui
  * solo van los datos (pedido del 03/11).
  *
- * La hoja es la libreta misma (26/11): abierta mide 18 x 12 cm. Los movimientos
+ * La libreta (26/11) abierta mide 18 x 12 cm. Los movimientos
  * van a lo largo de las dos caras (18 cm de ancho) y caben 17 por hoja, con el
  * Id de 1 a 17 en cada una, como en el sistema actual. El encabezado del socio
  * se imprime con la libreta parada (12 cm de ancho), en la cara de abajo.
@@ -26,18 +26,16 @@
  * entraba alli en la hoja vieja, asi que cae en el mismo sitio. Si no cuadra,
  * se ajusta en HOJA_LIBRETA (libretaComun), GEOMETRIA y COLUMNAS, nada mas.
  *
- * Mismo patron que PrintableReciboAhorro: portal a <body> y la clase
- * "print-portal-active" para que globals.css oculte #root al imprimir.
+ * Se eligen los movimientos y el renglon donde empezar, y sale como PDF
+ * (20/12): ver LibretaParaImprimir y pdfLibreta.
  */
 
-import { useEffect } from 'react'
-import { createPortal } from 'react-dom'
-import { MarcoVistaPrevia } from './MarcoVistaPrevia'
+import { LibretaParaImprimir } from './LibretaParaImprimir'
+import type { TextoHoja } from './pdfLibreta'
+import { esReversableHoy as esDeHoy } from '../../utils/reversoDelDia'
 import type { LibretaAhorro } from '../../services/colectaService'
 import {
   HOJA_LIBRETA as HOJA,
-  TextoLibreta as Texto,
-  estilosHojaLibreta,
   fechaLibreta as fecha,
   fechaMovimientoLibreta as fechaMovimiento,
   montoLibreta as monto,
@@ -61,7 +59,7 @@ const GEOMETRIA = {
 type Renglon = LibretaAhorro['renglones'][number]
 
 /** `x` es el borde izquierdo (texto) o el derecho (montos), como las celdas del PDF viejo */
-type Columna = { x: number; alinear: 'izq' | 'der'; valor: (r: Renglon) => string }
+type Columna = { x: number; alinear: 'izq' | 'der'; valor: (r: Renglon, linea: number) => string }
 
 /** Libreta de Ahorro en divisas */
 const DIVISAS = {
@@ -73,7 +71,6 @@ const DIVISAS = {
   primeraFilaAbajo: 792 - 507.25,
   filasArriba: 14,
   filasPorHoja: 27,
-  // El encabezado va en el mismo sitio que el de bolivares, pero en Courier
 }
 
 /** Linea base del renglon `i` (0 a 26) de la hoja de divisas */
@@ -100,8 +97,8 @@ const suspension = (r: Renglon, v: string | null): string =>
  * que las celdas del PDF viejo.
  */
 const COLUMNAS: Columna[] = [
-  // Id dentro de la hoja: vuelve a 1 en cada hoja de la libreta
-  { x: 45.36, alinear: 'izq', valor: (r) => String(((r.item - 1) % GEOMETRIA.filasPorHoja) + 1) },
+  // Id dentro de la hoja: el renglon en que se escribe, de 1 a 17
+  { x: 45.36, alinear: 'izq', valor: (_r, linea) => String(linea + 1) },
   { x: 56.7, alinear: 'izq', valor: (r) => fechaMovimiento(r.fecha) },
   { x: 113.39, alinear: 'izq', valor: (r) => r.tipo },
   { x: 178.59, alinear: 'der', valor: (r) => monto(r.ahorro_bs) },
@@ -118,27 +115,12 @@ interface Props {
   libreta: LibretaAhorro
   /** movimientos: "Act. Libreta"; encabezado: "Enc. Libreta" */
   modo: 'movimientos' | 'encabezado'
-  /** Muestra la hoja en pantalla con Imprimir y Cerrar antes de imprimir (16/11) */
-  vistaPrevia?: boolean
   onCerrarVistaPrevia?: () => void
 }
 
-export const PrintableLibretaAhorro = ({ libreta, modo, vistaPrevia = false, onCerrarVistaPrevia }: Props) => {
-  useEffect(() => {
-    document.body.classList.add('print-portal-active')
-    return () => document.body.classList.remove('print-portal-active')
-  }, [])
-
+export const PrintableLibretaAhorro = ({ libreta, modo, onCerrarVistaPrevia }: Props) => {
   const e = libreta.encabezado
   const divisas = e.moneda === 'usd'
-
-  // Todo el historial desde el primer movimiento, partido en hojas
-  const filasPorHoja = divisas ? DIVISAS.filasPorHoja : GEOMETRIA.filasPorHoja
-  const paginas: Renglon[][] = []
-  for (let i = 0; i < libreta.renglones.length; i += filasPorHoja) {
-    paginas.push(libreta.renglones.slice(i, i + filasPorHoja))
-  }
-  if (paginas.length === 0) paginas.push([])
 
   // La de divisas va siempre con la libreta parada
   const hoja = divisas ? HOJA.encabezado : HOJA[modo]
@@ -147,75 +129,50 @@ export const PrintableLibretaAhorro = ({ libreta, modo, vistaPrevia = false, onC
   const baseFila = (i: number): number =>
     divisas ? baseDivisas(i) : GEOMETRIA.primeraFila + i * GEOMETRIA.paso
 
-  // Los dos encabezados del sistema actual se escriben distinto
-  const lineasEncabezado = divisas
-    ? [
-        `Socio No:${e.socio}`,
-        `Cuenta_No:${e.cuenta}`,
-        `Fecha_Ing:${fecha(e.fecha_apertura)}`,
-        `Apellidos:${e.apellidos}`,
-        `Nombres:${e.nombres}`,
-        `Cedula:${e.cedula}`,
-      ]
-    : [
-        `Socio No:${e.socio}`,
-        `Cuenta No:${e.cuenta}`,
-        `Fecha Ing.${fecha(e.fecha_ingreso)}`,
-        `Apellidos:${e.apellidos}`,
-        `Nombres:${e.nombres}`,
-        `Cedula:${e.cedula}`,
-      ]
+  // Igual en las dos libretas, como la foto que mando la cooperativa (20/12):
+  // en Courier, debajo del lomo y encima de las firmas
+  const encabezado: TextoHoja[] = [
+    `Socio No:${e.socio}`,
+    `Cuenta_No:${e.cuenta}`,
+    // La de divisas lleva la apertura de la cuenta; la otra, el ingreso del socio
+    `Fecha_Ing:${fecha(divisas ? e.fecha_apertura : e.fecha_ingreso)}`,
+    `Apellidos:${e.apellidos}`,
+    `Nombres:${e.nombres}`,
+    `Cedula:${e.cedula}`,
+  ].map((texto, i) => ({
+    x: GEOMETRIA.encabezado.x,
+    base: GEOMETRIA.encabezado.primeraLinea + i * GEOMETRIA.paso,
+    letra: GEOMETRIA.encabezado.letra,
+    monoespaciada: true,
+    texto,
+  }))
 
-  return createPortal(
-    <div className={`libreta-print-host${vistaPrevia ? ' en-vista-previa' : ''}`}>
-      <MarcoVistaPrevia
-        activa={vistaPrevia}
-        titulo={`Libreta${divisas ? ' de divisas' : ''}: ${modo === 'encabezado' ? 'encabezado' : 'movimientos'}`}
-        onCerrar={onCerrarVistaPrevia}
-        anchoHoja={`calc(${hoja.ancho}pt + 64px)`}
-      >
-      <style>{estilosHojaLibreta(hoja)}</style>
-
-      {modo === 'encabezado' ? (
-        <div className="libreta-hoja">
-          {lineasEncabezado.map((texto, i) => (
-            <Texto
-              key={i}
-              x={GEOMETRIA.encabezado.x}
-              base={GEOMETRIA.encabezado.primeraLinea + i * GEOMETRIA.paso}
-              letra={GEOMETRIA.encabezado.letra}
-              anchoHoja={hoja.ancho}
-              monoespaciada={divisas}
-            >
-              {texto}
-            </Texto>
-          ))}
-        </div>
-      ) : (
-        paginas.map((filas, p) => (
-          <div key={p} className="libreta-hoja">
-            {filas.map((r, i) =>
-              columnas.map((c, j) => {
-                const valor = c.valor(r)
-                return valor ? (
-                  <Texto
-                    key={`${i}-${j}`}
-                    x={c.x}
-                    base={baseFila(i)}
-                    letra={letra}
-                    alinear={c.alinear}
-                    anchoHoja={hoja.ancho}
-                  >
-                    {valor}
-                  </Texto>
-                ) : null
-              })
-            )}
-          </div>
-        ))
-      )}
-      </MarcoVistaPrevia>
-    </div>,
-    document.body
+  return (
+    <LibretaParaImprimir
+      titulo={`Libreta${divisas ? ' de divisas' : ''}: ${modo === 'encabezado' ? 'encabezado' : 'movimientos'}`}
+      hoja={hoja}
+      ajusteId={`${divisas ? 'divisas' : 'ahorro'}-${modo}`}
+      onCerrar={onCerrarVistaPrevia}
+      {...(modo === 'encabezado'
+        ? { encabezado }
+        : {
+            movimientos: {
+              filas: libreta.renglones.map((r) => ({
+                fecha: fechaMovimiento(r.fecha),
+                detalle: r.tipo,
+                monto: divisas ? `$ ${monto(Math.abs(r.ahorro_usd))}` : `Bs ${monto(r.ahorro_bs)}`,
+                deHoy: esDeHoy(r.fecha),
+              })),
+              filasPorHoja: divisas ? DIVISAS.filasPorHoja : GEOMETRIA.filasPorHoja,
+              dibujar: (indice, linea) => {
+                const r = libreta.renglones[indice]!
+                return columnas.flatMap((c) => {
+                  const texto = c.valor(r, linea)
+                  return texto ? [{ x: c.x, base: baseFila(linea), letra, alinear: c.alinear, texto }] : []
+                })
+              },
+            },
+          })}
+    />
   )
 }

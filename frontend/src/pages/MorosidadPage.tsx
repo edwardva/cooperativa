@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, PlayCircle, RotateCcw, ShieldAlert } from 'lucide-react'
 import { Card } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
@@ -9,9 +9,13 @@ import * as morosidadService from '../services/morosidadService'
 import type { AccionMorosidad, CambioMorosidad, FilaHistorial, ResultadoMorosidad } from '../services/morosidadService'
 import * as sociosService from '../services/sociosService'
 import type { Socio } from '../services/sociosService'
+import { BotonImprimirListado } from '../components/print/BotonImprimirListado'
+import { FiltroFechas } from '../components/ui/FiltroFechas'
+import { textoRango, type RangoFechas } from '../utils/rangoFechas'
 import { getErrorMessage } from '../services/api'
 import { usePermissions } from '../store/authStore'
 import { formatearFecha } from '../utils/formatters'
+import { fechaCorta } from '../components/colecta/presentacion'
 
 const ETIQUETA: Record<AccionMorosidad, { texto: string; variant: 'warning' | 'error' | 'success' | 'info' }> = {
   suspender: { texto: 'Suspender', variant: 'warning' },
@@ -41,6 +45,8 @@ export const MorosidadPage = () => {
 
   const [suspendidos, setSuspendidos] = useState<Socio[]>([])
   const [historial, setHistorial] = useState<FilaHistorial[]>([])
+  const [fechasHistorial, setFechasHistorial] = useState<RangoFechas>({ desde: '', hasta: '' })
+  const pedidoHistorial = useRef(0)
   const [cargandoLista, setCargandoLista] = useState(false)
 
   const [aReactivar, setAReactivar] = useState<Socio | null>(null)
@@ -61,21 +67,27 @@ export const MorosidadPage = () => {
   }
 
   const cargarHistorial = async () => {
+    const pedido = ++pedidoHistorial.current
+    const vigente = () => pedido === pedidoHistorial.current
     setCargandoLista(true)
+    setError(null)
     try {
-      const r = await morosidadService.historialMorosidad()
-      if (r.success) setHistorial(r.data)
+      const r = await morosidadService.historialMorosidad(fechasHistorial)
+      if (r.success && vigente()) setHistorial(r.data)
     } catch (e) {
-      setError(getErrorMessage(e))
+      if (vigente()) {
+        setHistorial([])
+        setError(getErrorMessage(e))
+      }
     } finally {
-      setCargandoLista(false)
+      if (vigente()) setCargandoLista(false)
     }
   }
 
   useEffect(() => {
     if (pestana === 'suspendidos') void cargarSuspendidos()
     if (pestana === 'historial') void cargarHistorial()
-  }, [pestana])
+  }, [pestana, fechasHistorial])
 
   const revisar = async (aplicar: boolean) => {
     if (aplicar) {
@@ -231,6 +243,30 @@ export const MorosidadPage = () => {
                       {f === 'todos' ? 'Todos' : ETIQUETA[f].texto}
                     </button>
                   ))}
+                  <div className="ml-auto">
+                    <BotonImprimirListado
+                      disabled={cambios.length === 0}
+                      preparar={() => ({
+                        titulo: 'Revisión de morosidad',
+                        subtitulo: resultado.aplicado ? 'Cambios aplicados' : 'Simulación: no se ha aplicado',
+                        filtros: [
+                          { label: 'Al', value: dia(resultado.hasta) },
+                          { label: 'Acción', value: filtro === 'todos' ? 'Todas' : ETIQUETA[filtro].texto },
+                        ],
+                        resumenes: [{ label: 'Socios', value: String(cambios.length) }],
+                        columnas: ['Expediente', 'Socio', 'Semanas', 'Acción', 'Hasta', 'Motivo'],
+                        columnasMayusculas: ['Socio'],
+                        filas: cambios.map((c) => [
+                          c.codigo_socio,
+                          c.socio,
+                          String(c.semanas_atraso),
+                          ETIQUETA[c.accion].texto,
+                          dia(c.suspendido_hasta),
+                          c.motivo,
+                        ]),
+                      })}
+                    />
+                  </div>
                 </div>
 
                 <div className="overflow-x-auto">
@@ -294,6 +330,30 @@ export const MorosidadPage = () => {
             <p className="py-10 text-center text-neutral-600">No hay socios suspendidos.</p>
           ) : (
             <div className="overflow-x-auto">
+              <div className="mb-3 flex justify-end">
+                {/* En pantalla salen los primeros 100; en la hoja, todos */}
+                <BotonImprimirListado
+                  preparar={async () => {
+                    const { data } = await sociosService.obtenerSociosParaImprimir({ estado: 'suspendido' })
+                    return {
+                      titulo: 'Socios suspendidos',
+                      subtitulo: 'Control de morosidad',
+                      filtros: [{ label: 'Estado', value: 'Suspendidos' }],
+                      resumenes: [{ label: 'Socios', value: String(data.length) }],
+                      columnas: ['Expediente', 'Socio', 'Cédula', 'Teléfono', 'Desde', 'Hasta'],
+                      columnasMayusculas: ['Socio'],
+                      filas: data.map((s) => [
+                        s.codigo_socio,
+                        `${s.apellido}, ${s.nombre}`,
+                        s.cedula,
+                        s.telefono ?? '',
+                        dia(s.suspendido_desde ?? null),
+                        dia(s.suspendido_hasta ?? null),
+                      ]),
+                    }
+                  }}
+                />
+              </div>
               <table className="min-w-full text-sm">
                 <thead>
                   <tr className="border-b border-neutral-200 text-left text-xs uppercase tracking-wide text-neutral-500">
@@ -332,12 +392,35 @@ export const MorosidadPage = () => {
 
       {pestana === 'historial' && (
         <Card>
+          <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+            <FiltroFechas valor={fechasHistorial} onCambiar={setFechasHistorial} permiteTodas />
+            <BotonImprimirListado
+              disabled={cargandoLista || historial.length === 0}
+              preparar={() => ({
+                titulo: 'Historial de morosidad',
+                subtitulo: 'Suspensiones, reactivaciones y retiros',
+                filtros: [{ label: 'Fechas', value: fechasHistorial.desde || fechasHistorial.hasta ? textoRango(fechasHistorial) : 'Últimos 200 cambios' }],
+                resumenes: [{ label: 'Cambios', value: String(historial.length) }],
+                columnas: ['Fecha', 'Expediente', 'Socio', 'Cambio', 'Semanas', 'Motivo', 'Quién'],
+                columnasMayusculas: ['Socio'],
+                filas: historial.map((h) => [
+                  fechaCorta(h.fecha, true),
+                  h.codigo_socio,
+                  h.socio,
+                  `${h.estado_anterior} → ${h.estado_nuevo}`,
+                  String(h.semanas_atraso ?? '—'),
+                  h.motivo,
+                  h.usuario,
+                ]),
+              })}
+            />
+          </div>
           {cargandoLista ? (
             <div className="flex items-center justify-center gap-2 py-10 text-neutral-500">
               <Loader2 className="h-5 w-5 animate-spin" /> Cargando…
             </div>
           ) : historial.length === 0 ? (
-            <p className="py-10 text-center text-neutral-600">Todavía no hay movimientos registrados.</p>
+            <p className="py-10 text-center text-neutral-600">{fechasHistorial.desde || fechasHistorial.hasta ? 'No hay cambios en estas fechas.' : 'Todavía no hay movimientos registrados.'}</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="min-w-full text-sm">
@@ -355,7 +438,7 @@ export const MorosidadPage = () => {
                 <tbody className="divide-y divide-neutral-100">
                   {historial.map((h) => (
                     <tr key={h.id} className="hover:bg-neutral-50">
-                      <td className="px-4 py-3 text-neutral-600">{formatearFecha(h.fecha)}</td>
+                      <td className="px-4 py-3 text-neutral-600">{fechaCorta(h.fecha, true)}</td>
                       <td className="px-4 py-3 font-medium text-neutral-900">{h.codigo_socio}</td>
                       <td className="px-4 py-3 text-neutral-700">{h.socio}</td>
                       <td className="px-4 py-3 text-neutral-700">

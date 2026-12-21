@@ -22,10 +22,14 @@ interface MarcoVistaPreviaProps {
   onCerrar?: () => void
   /** Ancho de la hoja en pantalla (la libreta es mas angosta que una carta) */
   anchoHoja?: string
+  /** Cómo se imprime, si no es la página tal cual; null: todavía no hay qué imprimir */
+  onImprimir?: (() => void) | null
+  /** Opciones al lado de la hoja */
+  panel?: ReactNode
   children: ReactNode
 }
 
-export const MarcoVistaPrevia = ({ activa, titulo, onCerrar, anchoHoja = '216mm', children }: MarcoVistaPreviaProps) => {
+export const MarcoVistaPrevia = ({ activa, titulo, onCerrar, anchoHoja = '216mm', onImprimir, panel, children }: MarcoVistaPreviaProps) => {
   // Esc cierra la vista previa
   useEffect(() => {
     if (!activa || !onCerrar) return
@@ -49,6 +53,15 @@ export const MarcoVistaPrevia = ({ activa, titulo, onCerrar, anchoHoja = '216mm'
             display: flex;
             flex-direction: column;
             background: rgb(23 23 23 / 0.6);
+          }
+          .marco-vista-previa__cuerpo {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+          }
+          @media (min-width: 1024px) {
+            .marco-vista-previa__cuerpo { flex-direction: row; }
           }
           .marco-vista-previa__fondo {
             flex: 1;
@@ -82,17 +95,21 @@ export const MarcoVistaPrevia = ({ activa, titulo, onCerrar, anchoHoja = '216mm'
             </button>
           )}
           <button
-            onClick={() => window.print()}
+            onClick={() => (onImprimir ? onImprimir() : window.print())}
+            disabled={onImprimir === null}
             autoFocus
-            className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700"
+            className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50"
           >
             <Printer className="h-4 w-4" />
             Imprimir
           </button>
         </div>
       </div>
-      <div className="marco-vista-previa__fondo">
-        <div className="marco-vista-previa__hoja">{children}</div>
+      <div className="marco-vista-previa__cuerpo">
+        {panel}
+        <div className="marco-vista-previa__fondo">
+          <div className="marco-vista-previa__hoja">{children}</div>
+        </div>
       </div>
     </div>
   )
