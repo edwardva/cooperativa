@@ -5,9 +5,6 @@
 
 import { Router } from 'express';
 import {
-  previoPagoMasivoFeria,
-  listarPagosMasivosFeria,
-  registrarPagoMasivoFeria,
   buscarSocioParaColecta,
   calcularPaquete,
   registrarColecta,
@@ -33,6 +30,15 @@ import {
 } from '../controllers/cierreCajaController';
 import { obtenerLibretaAhorro } from '../controllers/libretaController';
 import { historialRapido } from '../controllers/historialColectaController';
+import {
+  actualizarReferenciaPagoMasivo,
+  feriasPendientesMasivo,
+  listarPagosMasivosFeria,
+  obtenerPagoMasivoFeria,
+  previoPagoMasivoFeria,
+  registrarPagoMasivoFeria,
+  reversarPagoMasivoFeria,
+} from '../controllers/pagoMasivoFeriaController';
 import { authenticate } from '../middleware/authenticate';
 import { authorize } from '../middleware/authorize';
 
@@ -79,7 +85,12 @@ router.delete('/conciliacion/ingresos/:id', authorize('colecta', 'create'), elim
 /** Pago masivo de salud de una feria (Gen. Pago Ferias del sistema viejo) */
 router.get('/masivo-feria/previo', authorize('colecta', 'read'), previoPagoMasivoFeria);
 router.get('/masivo-feria', authorize('colecta', 'read'), listarPagosMasivosFeria);
+router.get('/masivo-feria/pendientes', authorize('colecta', 'read'), feriasPendientesMasivo);
+router.get('/masivo-feria/:id', authorize('colecta', 'read'), obtenerPagoMasivoFeria);
 router.post('/masivo-feria', authorize('colecta', 'create'), registrarPagoMasivoFeria);
+/** La referencia se carga después; el reverso, el mismo día y con motivo */
+router.put('/masivo-feria/:id', authorize('colecta', 'create'), actualizarReferenciaPagoMasivo);
+router.post('/masivo-feria/:id/reversar', authorize('colecta', 'delete'), reversarPagoMasivoFeria);
 
 router.get('/cierres', authorize('colecta', 'read'), listarCierresCaja);
 

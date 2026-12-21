@@ -43,36 +43,41 @@ const hoy = new Date()
 const hoyISO = `${hoy.getFullYear()}-${pad(hoy.getMonth() + 1)}-${pad(hoy.getDate())}`
 const inicioMes = `${hoyISO.slice(0, 8)}01`
 
-const TIPO_PERIODO: Campo = {
-  nombre: 'tipo', etiqueta: 'Periodicidad', tipo: 'select',
-  opciones: [{ valor: 'mensual', texto: 'Mensual' }, { valor: 'semanal', texto: 'Semanal' }],
-}
-
 const REPORTES: Definicion[] = [
   {
     clave: 'ferias-pendientes',
     titulo: 'Ferias pendientes de pago de salud',
-    descripcion: 'Que ferias pagaron la salud del periodo, cuales deben y cuanto.',
+    descripcion: 'Que debe cada feria por la salud de sus socios hasta la semana que se elija.',
     icono: HeartPulse,
-    campos: [TIPO_PERIODO, { nombre: 'anio', etiqueta: 'Año', tipo: 'numero' }, { nombre: 'numero', etiqueta: 'Mes o semana', tipo: 'numero' }],
-    inicial: { tipo: 'mensual', anio: String(hoy.getFullYear()), numero: String(hoy.getMonth() + 1) },
+    campos: [
+      { nombre: 'numero', etiqueta: 'Hasta la semana', tipo: 'numero', ayuda: 'Vacio: la semana en curso' },
+      { nombre: 'anio', etiqueta: 'Año', tipo: 'numero', ayuda: 'Vacio: el año en curso' },
+    ],
+    inicial: {},
   },
   {
     clave: 'pagos-salud',
     titulo: 'Pagos de salud por feria',
-    descripcion: 'Un renglon por trabajador pagado, con feria, periodo, estado y referencia.',
+    descripcion: 'Un renglon por pago masivo, con feria, socios, montos, referencia y estado.',
     icono: ListChecks,
     campos: [
       { nombre: 'feria_id', etiqueta: 'Feria', tipo: 'feria' },
-      TIPO_PERIODO,
-      { nombre: 'anio', etiqueta: 'Año', tipo: 'numero' },
-      { nombre: 'numero', etiqueta: 'Mes o semana', tipo: 'numero', ayuda: 'Vacio: todo el año' },
-      { nombre: 'estado', etiqueta: 'Estado', tipo: 'select', opciones: [{ valor: '', texto: 'Todos' }, { valor: 'vigente', texto: 'Pagados' }, { valor: 'anulado', texto: 'Anulados' }] },
-      { nombre: 'desde', etiqueta: 'Pagado desde', tipo: 'fecha' },
-      { nombre: 'hasta', etiqueta: 'Pagado hasta', tipo: 'fecha' },
-      { nombre: 'trabajador', etiqueta: 'Trabajador', tipo: 'texto', ayuda: 'Codigo, cedula o apellido' },
+      {
+        nombre: 'estado',
+        etiqueta: 'Estado',
+        tipo: 'select',
+        opciones: [
+          { valor: '', texto: 'Todos' },
+          { valor: 'vigente', texto: 'Vigentes' },
+          { valor: 'sin_referencia', texto: 'Sin referencia' },
+          { valor: 'reversado', texto: 'Reversados' },
+        ],
+      },
+      { nombre: 'desde', etiqueta: 'Registrado desde', tipo: 'fecha' },
+      { nombre: 'hasta', etiqueta: 'Registrado hasta', tipo: 'fecha' },
+      { nombre: 'busqueda', etiqueta: 'Buscar', tipo: 'texto', ayuda: 'Referencia, expediente, cedula o nombre' },
     ],
-    inicial: { tipo: 'mensual', anio: String(hoy.getFullYear()) },
+    inicial: {},
   },
   {
     clave: 'trabajadores-feria',

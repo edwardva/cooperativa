@@ -19,7 +19,7 @@ const router = Router();
 
 router.use(authenticate);
 
-/** GET /api/trabajadores?feria_id=&estado=&busqueda=&ingreso_desde=&ingreso_hasta= */
+/** GET /api/trabajadores?tipo=&feria_id=&estado=&busqueda=&ingreso_desde=&ingreso_hasta= */
 router.get('/', authorize('trabajadores', 'read'), listarTrabajadores);
 
 router.get('/:id', authorize('trabajadores', 'read'), obtenerTrabajador);

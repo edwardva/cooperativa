@@ -35,12 +35,9 @@ import {
 import { movimientosDeCaja, recalcularCierre } from '../services/cierreCajaService';
 import { cierreAccesible, exigirJustificacion, MODULO_AUDITORIA_CIERRE } from './cierreCajaController';
 import {
-  diferenciaSemanas,
   esAnterior,
   formatearPeriodo,
-  normalizarPeriodo,
   semanaActual,
-  semanasEnAno,
   type Periodo,
 } from '../utils/calendarioSemanal';
 import {
@@ -61,8 +58,8 @@ import {
 } from '../services/cobroSemanalService';
 import { obtenerTarifas, tipoCuentaAhorroObligatorio } from '../services/tarifasService';
 import { registrarAuditoria } from '../services/auditoriaService';
-import { bloquearSocio, bloquearSocios } from '../utils/bloqueos';
-import { aplicarPagoDeSocio, montoBsDePrevia, previaPagoMasivo } from '../services/pagoMasivoFeriaService';
+import { bloquearSocio } from '../utils/bloqueos';
+import { deshacerColecta, exigirSinCierre } from '../services/reversoColectaService';
 import { etiquetaFeria } from '../services/trabajadoresService';
 import {
   ajustarGarantias,
@@ -70,7 +67,7 @@ import {
 } from '../services/abonosPrestamoService';
 import { ponerInteresAlDia, saldosAlDia, usaInteresDiario } from '../services/interesPrestamoService';
 import { idsSociosPorTexto } from '../services/busquedaSociosService';
-import { fechaDia, hoyDia, textoDia } from '../utils/fechaDia';
+import { hoyDia, textoDia } from '../utils/fechaDia';
 import { nombreEnMayusculas } from '../utils/reportes';
 import {
   correoConfigurado,
@@ -215,7 +212,7 @@ const cerrarCajaSchema = z.object({
  * La semana NO es un requisito: en el sistema viejo la pantalla de Colecta
  * Global trae la tasa y lleva la semana como un campo del formulario.
  */
-async function obtenerTasaActual(): Promise<{ tasa: number; semanaId: number | null; origen: string }> {
+export async function obtenerTasaActual(): Promise<{ tasa: number; semanaId: number | null; origen: string }> {
   const semana = await prisma.semanaColecta.findFirst({
     where: { estado: true },
     orderBy: { created_at: 'desc' },
@@ -1986,22 +1983,7 @@ export const reversarColecta = async (req: Request, res: Response): Promise<void
     // Sólo los cobros del día en curso; los de días anteriores no (01/12)
     exigirReversoDelDia(colecta.fecha_colecta);
 
-    // ¿Quedó dentro de un cierre de caja ya hecho?
-    const cierrePosterior = await prisma.cierreCaja.findFirst({
-      where: { usuario_id: colecta.usuario_id, fecha_cierre: { gte: colecta.fecha_colecta } },
-      orderBy: { fecha_cierre: 'asc' },
-    });
-
-    if (cierrePosterior) {
-      throw new ConflictError(
-        `La colecta ya está incluida en el cierre de caja #${cierrePosterior.id} ` +
-          `del ${cierrePosterior.fecha_cierre.toISOString().slice(0, 10)}. ` +
-          'Reversarla descuadraría ese cierre; corresponde un ajuste contable.'
-      );
-    }
-
-    const tasa = Number(colecta.tasa_cambio);
-    const actual = semanaActual();
+    await exigirSinCierre(prisma, colecta.usuario_id, colecta.fecha_colecta, `La colecta`);
 
     await prisma.$transaction(async (tx) => {
       // Dos reversos simultáneos pasaban los dos el chequeo de arriba y
@@ -2009,221 +1991,7 @@ export const reversarColecta = async (req: Request, res: Response): Promise<void
       await bloquearSocio(tx, colecta.socio_id);
       const vigente = await tx.colecta.findUnique({ where: { id }, select: { reversada: true } });
       if (vigente?.reversada) throw new ConflictError('Esta colecta ya fue reversada');
-
-      for (const detalle of colecta.detalles) {
-        const montoUsd = Number(detalle.monto_usd);
-        const montoBs = Number(detalle.monto_bs);
-        if (!detalle.referencia_id) continue;
-
-        if (detalle.servicio === 'ahorro') {
-          const cuenta = await tx.cuentaAhorro.findUnique({ where: { id: detalle.referencia_id } });
-          if (!cuenta) continue;
-
-          const saldoAnterior = Number(cuenta.saldo_usd);
-          const saldoNuevo = redondear(saldoAnterior - montoUsd);
-          // Se devuelven exactamente los bolivares que entraron, no su
-          // equivalente recalculado con la tasa (ver el deposito)
-          const saldoNuevoBs = redondear(Number(cuenta.saldo_bs) - montoBs);
-
-          await tx.movimientoAhorro.create({
-            data: {
-              cuenta_id: cuenta.id,
-              tipo_movimiento: 'retiro',
-              monto_usd: montoUsd,
-              monto_bs: montoBs,
-              tasa_cambio: tasa,
-              saldo_anterior_usd: saldoAnterior,
-              saldo_nuevo_usd: saldoNuevo,
-              saldo_nuevo_bs: saldoNuevoBs,
-              concepto: `Reverso de colecta #${colecta.id}: ${validacion.data.motivo}`,
-              referencia: `REV-${colecta.id}`,
-            },
-          });
-
-          await tx.cuentaAhorro.update({
-            where: { id: cuenta.id },
-            data: { saldo_usd: saldoNuevo, saldo_bs: saldoNuevoBs },
-          });
-        } else if (detalle.servicio === 'prestamo') {
-          // El cliente pidió expresamente poder reversar abonos a préstamo
-          // (req. 6). Antes el reverso de la colecta los dejaba aplicados.
-          const prestamo = await tx.prestamo.findUnique({ where: { id: detalle.referencia_id } });
-          if (!prestamo) continue;
-
-          // Se busca el abono de ESTA colecta, no "el último": entremedio puede
-          // haber habido otro abono desde el módulo de préstamos.
-          const abono = await tx.abonoPrestamo.findFirst({
-            where: { prestamo_id: prestamo.id, colecta_id: colecta.id, reversado: false },
-          });
-          if (!abono) continue;
-
-          // Los fiadores ya liberados siguen liberados (confirmado por la cooperativa)
-          await tx.abonoPrestamo.update({
-            where: { id: abono.id },
-            data: {
-              reversado: true,
-              fecha_reverso: new Date(),
-              motivo_reverso: validacion.data.motivo,
-              reversado_por: req.user!.userId,
-            },
-          });
-
-          // La tasa del abono, no la de la colecta: esa puede ser la de la semana
-          const tasa = Number(abono.tasa_cambio);
-
-          // Se devuelve cada saldo a lo que era: capital, interés y mora
-          const capital = redondear(
-            Number(prestamo.saldo_capital_usd) + Number(abono.aplicado_capital_usd)
-          );
-          const interes = redondear(
-            Number(prestamo.saldo_interes_usd) + Number(abono.aplicado_interes_usd)
-          );
-          const mora = redondear(Number(prestamo.saldo_mora_usd) + Number(abono.aplicado_mora_usd));
-
-          // Fecha del último abono: la del abono vigente anterior, si queda alguno
-          const anterior = await tx.abonoPrestamo.findFirst({
-            where: { prestamo_id: prestamo.id, reversado: false, id: { not: abono.id } },
-            orderBy: { fecha_abono: 'desc' },
-            select: { fecha_abono: true },
-          });
-
-          await tx.prestamo.update({
-            where: { id: prestamo.id },
-            data: {
-              saldo_capital_usd: capital,
-              saldo_capital_bs: redondear(capital * tasa),
-              saldo_interes_usd: interes,
-              saldo_interes_bs: redondear(interes * tasa),
-              saldo_mora_usd: mora,
-              saldo_mora_bs: redondear(mora * tasa),
-              fecha_ultimo_abono: anterior?.fecha_abono ?? null,
-              // Si el abono lo había saldado, vuelve a estar activo
-              ...(prestamo.estado === 'saldado' ? { estado: 'activo' as const } : {}),
-            },
-          });
-
-          await sincronizarCuotas(tx, prestamo.id);
-        } else if (detalle.servicio === 'funeraria' || detalle.servicio === 'salud') {
-          // La cobertura anterior viene GUARDADA en el detalle: se devuelve
-          // exactamente adonde estaba. Antes se buscaba "el último movimiento
-          // del acuerdo", que podía ser el de otra operación posterior.
-          const semanas = detalle.semanas ?? 0;
-          const coberturaAntes =
-            detalle.cobertura_ano_antes !== null && detalle.cobertura_semana_antes !== null
-              ? { ano: detalle.cobertura_ano_antes, semana: detalle.cobertura_semana_antes }
-              : null;
-
-          const datosReverso = {
-            acuerdo_id: detalle.referencia_id,
-            tipo_movimiento: 'reverso',
-            monto_usd: montoUsd,
-            monto_bs: montoBs,
-            tasa_cambio: tasa,
-            semanas_pagadas: -semanas,
-            ano_cobertura: coberturaAntes?.ano ?? null,
-            semana_cobertura: coberturaAntes?.semana ?? null,
-            concepto: `Reverso de colecta #${colecta.id}: ${validacion.data.motivo}`,
-          };
-
-          // Si el cobro había reactivado un acuerdo suspendido, el reverso lo
-          // vuelve a dejar suspendido desde la misma fecha (10/11)
-          const resuspender = detalle.fecha_suspension_antes
-            ? { estado: 'suspendido' as const, fecha_suspension: detalle.fecha_suspension_antes }
-            : {};
-
-          // Datos viejos sin cobertura guardada: se cae al cálculo por contador
-          const datosAcuerdo = coberturaAntes
-            ? {
-                ano_pagado_hasta: coberturaAntes.ano,
-                semana_pagada_hasta: coberturaAntes.semana,
-                semanas_sin_pago: semanasSinPagoDerivadas(coberturaAntes, actual),
-              }
-            : null;
-
-          if (detalle.servicio === 'funeraria') {
-            const acuerdo = await tx.acuerdoFuneraria.findUnique({ where: { id: detalle.referencia_id } });
-            if (!acuerdo) continue;
-            await tx.movimientoFuneraria.create({
-              data: {
-                ...datosReverso,
-                fecha_suspension: detalle.fecha_suspension_antes ?? (acuerdo.estado === 'suspendido' ? acuerdo.fecha_suspension : null),
-              },
-            });
-
-            // El pago original se marca: sin esto seguiría contando como
-            // vigente y el "último pago" del socio tomaría un cobro deshecho.
-            await tx.movimientoFuneraria.updateMany({
-              where: { colecta_id: colecta.id, acuerdo_id: acuerdo.id, tipo_movimiento: 'pago' },
-              data: { reversado: true },
-            });
-
-            // La fecha del último pago también retrocede: la del último pago
-            // que siga vigente, o ninguna si este era el primero.
-            const previo = await tx.movimientoFuneraria.findFirst({
-              where: { acuerdo_id: acuerdo.id, tipo_movimiento: 'pago', reversado: false },
-              orderBy: { fecha_movimiento: 'desc' },
-              select: { fecha_movimiento: true },
-            });
-
-            await tx.acuerdoFuneraria.update({
-              where: { id: acuerdo.id },
-              data: {
-                ...(datosAcuerdo ?? { semanas_sin_pago: acuerdo.semanas_sin_pago + semanas }),
-                ...(semanas > 0 ? { fecha_ultimo_pago: previo?.fecha_movimiento ?? null } : {}),
-                ...resuspender,
-              },
-            });
-          } else {
-            const acuerdo = await tx.acuerdoSalud.findUnique({ where: { id: detalle.referencia_id } });
-            if (!acuerdo) continue;
-            await tx.movimientoSalud.create({
-              data: {
-                ...datosReverso,
-                fecha_suspension: detalle.fecha_suspension_antes ?? (acuerdo.estado === 'suspendido' ? acuerdo.fecha_suspension : null),
-              },
-            });
-
-            await tx.movimientoSalud.updateMany({
-              where: { colecta_id: colecta.id, acuerdo_id: acuerdo.id, tipo_movimiento: 'pago' },
-              data: { reversado: true },
-            });
-
-            const previo = await tx.movimientoSalud.findFirst({
-              where: { acuerdo_id: acuerdo.id, tipo_movimiento: 'pago', reversado: false },
-              orderBy: { fecha_movimiento: 'desc' },
-              select: { fecha_movimiento: true },
-            });
-
-            await tx.acuerdoSalud.update({
-              where: { id: acuerdo.id },
-              data: {
-                ...(datosAcuerdo ?? { semanas_sin_pago: acuerdo.semanas_sin_pago + semanas }),
-                ...(semanas > 0 ? { fecha_ultimo_pago: previo?.fecha_movimiento ?? null } : {}),
-                ...resuspender,
-              },
-            });
-          }
-        }
-      }
-
-      await tx.colecta.update({
-        where: { id: colecta.id },
-        data: {
-          reversada: true,
-          fecha_reverso: new Date(),
-          motivo_reverso: validacion.data.motivo,
-          reversada_por: req.user!.userId,
-        },
-      });
-
-      await registrarAuditoria(tx, {
-        req,
-        accion: 'REVERSAR_COLECTA',
-        modulo: 'colecta',
-        registro_id: colecta.id,
-        antes: { monto_total_usd: colecta.monto_total_usd },
-        despues: { motivo: validacion.data.motivo },
-      });
+      await deshacerColecta(tx, colecta, validacion.data.motivo, req);
     });
 
     logger.info(`Colecta ${colecta.id} reversada por usuario ${req.user!.userId}`);
@@ -3212,230 +2980,5 @@ export const asientoContable = async (req: Request, res: Response): Promise<void
     });
   } catch (error) {
     responderError(res, error, 'Error al generar el asiento contable');
-  }
-};
-
-// ============================================
-// PAGO MASIVO DE SALUD DE UNA FERIA (15/12)
-// ============================================
-//
-// "Gen. Pago Ferias" del sistema viejo: la feria descuenta la salud a sus
-// socios trabajadores y la paga junta. Se elige la ubicación y hasta qué
-// semana/año se paga; cada socio con salud activa o suspendida queda con su
-// propia colecta (agrupadas por el encabezado del pago masivo).
-
-const periodoMasivoSchema = z.object({
-  ubicacion_id: z.coerce.number().int().positive('Seleccione la ubicación'),
-  ano: z.coerce.number().int().min(2000).max(2100),
-  semana: z.coerce.number().int().min(1).max(53),
-});
-
-const registrarPagoMasivoSchema = periodoMasivoSchema.extend({
-  fecha_pago: z.string().min(1, 'Indique la fecha del pago'),
-  documento: z.string().trim().min(1, 'Indique el documento o referencia').max(50),
-  monto_recibido_bs: z.number().nonnegative().max(100_000_000_000),
-  observaciones: z.string().trim().max(1000).optional().nullable(),
-  /** Lo que vio el cajero: si cambió mientras confirmaba, se le avisa */
-  esperado: z.object({ socios: z.number().int(), monto_usd: z.number() }),
-  aceptar_diferencia: z.boolean().optional(),
-});
-
-const LIMITE_ADELANTO_MASIVO = 60; // semanas por delante de la actual
-
-function validarHastaMasivo(hasta: Periodo, actual: Periodo): void {
-  if (hasta.semana > semanasEnAno(hasta.ano)) {
-    throw new BadRequestError(`El año ${hasta.ano} tiene ${semanasEnAno(hasta.ano)} semanas`);
-  }
-  if (diferenciaSemanas(actual, hasta) > LIMITE_ADELANTO_MASIVO) {
-    throw new BadRequestError(`No se puede pagar más de ${LIMITE_ADELANTO_MASIVO} semanas por adelantado`);
-  }
-}
-
-/** GET /api/colecta/masivo-feria/previo?ubicacion_id=&ano=&semana= */
-export const previoPagoMasivoFeria = async (req: Request, res: Response): Promise<void> => {
-  try {
-    // Sin semana/año: hasta la semana en curso
-    const actual = semanaActual();
-    const v = periodoMasivoSchema.safeParse({ ano: actual.ano, semana: actual.semana, ...req.query });
-    if (!v.success) throw new BadRequestError(v.error.errors[0]?.message ?? 'Datos inválidos');
-    const hasta = { ano: v.data.ano, semana: v.data.semana };
-    validarHastaMasivo(hasta, actual);
-
-    const ubicacion = await prisma.ubicacion.findUnique({ where: { id: v.data.ubicacion_id } });
-    if (!ubicacion) throw new NotFoundError('Ubicación no encontrada');
-    const [{ tasa }, tarifas] = await Promise.all([resolverTasaSemanal(), obtenerTarifas()]);
-    const previa = await previaPagoMasivo(prisma, { ubicacionId: ubicacion.id, hasta, tarifas, actual });
-
-    res.json({
-      success: true,
-      data: {
-        ...previa,
-        ubicacion: { id: ubicacion.id, codigo: ubicacion.codigo, nombre: ubicacion.nombre },
-        semana_actual: actual,
-        semana_actual_texto: formatearPeriodo(actual),
-        tasa,
-        monto_bs: montoBsDePrevia(previa, tasa),
-      },
-    });
-  } catch (error) {
-    responderError(res, error, 'Error al calcular el pago masivo');
-  }
-};
-
-/** POST /api/colecta/masivo-feria */
-export const registrarPagoMasivoFeria = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const v = registrarPagoMasivoSchema.safeParse(req.body);
-    if (!v.success) throw new BadRequestError(v.error.errors[0]?.message ?? 'Datos inválidos');
-    const d = v.data;
-    const actual = semanaActual();
-    const hasta = normalizarPeriodo({ ano: d.ano, semana: d.semana });
-    validarHastaMasivo(hasta, actual);
-    const fechaPago = fechaDia(d.fecha_pago, 'La fecha del pago');
-    if (fechaPago > hoyDia()) throw new BadRequestError('La fecha del pago no puede ser posterior a hoy');
-
-    const ubicacion = await prisma.ubicacion.findUnique({ where: { id: d.ubicacion_id } });
-    if (!ubicacion) throw new NotFoundError('Ubicación no encontrada');
-    const [{ semanaId }, { tasa }, tarifas] = await Promise.all([
-      obtenerTasaActual(),
-      resolverTasaSemanal(),
-      obtenerTarifas(),
-    ]);
-    const concepto = `Pago masivo ${ubicacion.codigo} ${ubicacion.nombre} hasta ${formatearPeriodo(hasta)} · Doc. ${d.documento}`;
-
-    const resultado = await prisma.$transaction(
-      async (tx) => {
-        // Se calcula con la lista de socios del momento y luego se bloquean
-        // todos; con los candados puestos se recalcula: lo que se escribe es
-        // lo que había ya bloqueado
-        const inicial = await previaPagoMasivo(tx, { ubicacionId: ubicacion.id, hasta, tarifas, actual });
-        await bloquearSocios(tx, inicial.socios.map((s) => s.socio_id));
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtext('calendario_colecta'))`;
-        const previa = await previaPagoMasivo(tx, { ubicacionId: ubicacion.id, hasta, tarifas, actual });
-
-        const aPagar = previa.socios.filter((s) => s.semanas > 0);
-        if (aPagar.length === 0) {
-          throw new ConflictError(
-            `Ningún socio de ${ubicacion.nombre} debe salud hasta la semana ${formatearPeriodo(hasta)}`
-          );
-        }
-        const { socios, monto_usd: esperadoUsd } = previa.resumen;
-        if (d.esperado.socios !== socios || Math.abs(d.esperado.monto_usd - esperadoUsd) > 0.009) {
-          throw new ConflictError(
-            `El pago cambió mientras se confirmaba: ahora son ${socios} socio(s) por $${esperadoUsd}. ` +
-              'Revise el detalle y confirme de nuevo.'
-          );
-        }
-
-        const esperadoBs = montoBsDePrevia(previa, tasa);
-        const diferencia = redondear(d.monto_recibido_bs - esperadoBs);
-        if (Math.abs(diferencia) > 0.009 && !d.aceptar_diferencia) {
-          throw new ConflictError(
-            `El monto recibido (Bs ${d.monto_recibido_bs}) difiere del calculado (Bs ${esperadoBs}) en Bs ${diferencia}. ` +
-              'Confirme la diferencia para registrarlo.'
-          );
-        }
-
-        const pago = await tx.pagoMasivoFeria.create({
-          data: {
-            ubicacion_id: ubicacion.id,
-            ano: hasta.ano,
-            semana: hasta.semana,
-            fecha_pago: fechaPago,
-            documento: d.documento,
-            monto_recibido_bs: d.monto_recibido_bs,
-            monto_calculado_usd: esperadoUsd,
-            monto_calculado_bs: esperadoBs,
-            tasa_cambio: tasa,
-            cantidad_socios: socios,
-            cantidad_acuerdos: previa.resumen.acuerdos,
-            cantidad_semanas: previa.resumen.semanas,
-            observaciones: d.observaciones || null,
-            usuario_id: req.user!.userId,
-            caja_id: req.user!.cajaId ?? null,
-          },
-        });
-
-        for (const socio of aPagar) {
-          await aplicarPagoDeSocio(tx, {
-            socio,
-            pagoMasivoId: pago.id,
-            ubicacionId: ubicacion.id,
-            usuarioId: req.user!.userId,
-            cajaId: req.user!.cajaId ?? null,
-            tasa,
-            semanaColectaId: semanaId,
-            tarifas,
-            documento: d.documento,
-            concepto,
-            actual,
-          });
-        }
-
-        await registrarAuditoria(tx, {
-          req,
-          accion: 'PAGO_MASIVO_FERIA',
-          modulo: 'colecta',
-          registro_id: pago.id,
-          despues: {
-            ubicacion: ubicacion.codigo,
-            hasta: formatearPeriodo(hasta),
-            socios,
-            monto_usd: esperadoUsd,
-            monto_recibido_bs: d.monto_recibido_bs,
-            diferencia_bs: diferencia,
-          },
-        });
-
-        return { id: pago.id, socios, monto_usd: esperadoUsd, monto_bs: esperadoBs, diferencia_bs: diferencia };
-      },
-      { timeout: 120_000, maxWait: 20_000 }
-    );
-
-    res.status(201).json({ success: true, data: resultado });
-  } catch (error) {
-    responderError(res, error, 'Error al registrar el pago masivo');
-  }
-};
-
-/** GET /api/colecta/masivo-feria?ubicacion_id= — últimos pagos masivos */
-export const listarPagosMasivosFeria = async (req: Request, res: Response): Promise<void> => {
-  try {
-    const ubicacionId = req.query.ubicacion_id ? parseInt(String(req.query.ubicacion_id), 10) : undefined;
-    const pagos = await prisma.pagoMasivoFeria.findMany({
-      where: ubicacionId ? { ubicacion_id: ubicacionId } : {},
-      orderBy: { created_at: 'desc' },
-      take: 100,
-      include: { colectas: { select: { reversada: true } } },
-    });
-    const [ubicaciones, usuarios] = await Promise.all([
-      prisma.ubicacion.findMany({
-        where: { id: { in: [...new Set(pagos.map((p) => p.ubicacion_id))] } },
-        select: { id: true, codigo: true, nombre: true },
-      }),
-      prisma.usuario.findMany({
-        where: { id: { in: [...new Set(pagos.map((p) => p.usuario_id))] } },
-        select: { id: true, username: true, nombre_completo: true },
-      }),
-    ]);
-    res.json({
-      success: true,
-      data: pagos.map(({ colectas, ...p }) => {
-        const u = ubicaciones.find((x) => x.id === p.ubicacion_id);
-        const us = usuarios.find((x) => x.id === p.usuario_id);
-        return {
-          ...p,
-          monto_recibido_bs: Number(p.monto_recibido_bs),
-          monto_calculado_usd: Number(p.monto_calculado_usd),
-          monto_calculado_bs: Number(p.monto_calculado_bs),
-          tasa_cambio: Number(p.tasa_cambio),
-          ubicacion: u ? `${u.codigo} ${u.nombre}` : String(p.ubicacion_id),
-          usuario: us?.nombre_completo || us?.username || '',
-          colectas_reversadas: colectas.filter((c) => c.reversada).length,
-        };
-      }),
-    });
-  } catch (error) {
-    responderError(res, error, 'Error al listar los pagos masivos');
   }
 };

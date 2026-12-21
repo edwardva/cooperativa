@@ -19,6 +19,7 @@ import { BadRequestError, ConflictError, NotFoundError } from '../middleware/err
 import { registrarAuditoria } from '../services/auditoriaService';
 import { normalizarIdentificacion } from '../services/personasService';
 import { etiquetaFeria, formatearTrabajador, includeTrabajador } from '../services/trabajadoresService';
+import { unirTrabajadores } from '../services/listadoTrabajadoresService';
 import { verificarCupoPorCedula } from '../services/sectorFeriaService';
 import { datosPersona, personaSchema } from './personasController';
 import { bloquearTrabajador } from '../utils/bloqueos';
@@ -135,9 +136,46 @@ const cargarDetalle = async (id: number) => {
 // CONSULTAS
 // ============================================
 
+/** El socio que trabaja en El Triunfo, con la misma forma que el trabajador de feria */
+const selectTriunfo = {
+  id: true,
+  codigo_socio: true,
+  cedula: true,
+  nombre: true,
+  apellido: true,
+  telefono: true,
+  estado: true,
+  persona_id: true,
+  persona: { select: includeTrabajador.persona.select },
+  ubicacion: { select: { id: true, codigo: true, nombre: true, direccion: true } },
+} satisfies Prisma.SocioSelect;
+
+const formatearTriunfo = (s: Prisma.SocioGetPayload<{ select: typeof selectTriunfo }>) => ({
+  origen: 'triunfo' as const,
+  es_trabajador_triunfo: true,
+  id: s.id,
+  persona_id: s.persona_id,
+  codigo_trabajador: s.codigo_socio,
+  // La fecha en que entró a trabajar no se registra; la de inscripción como
+  // socio es otra cosa y no se hace pasar por ella
+  fecha_ingreso: null,
+  estado: s.estado,
+  persona: s.persona ?? {
+    id: null,
+    tipo_identificacion: 'V' as const,
+    numero_identificacion: s.cedula,
+    nombres: s.nombre,
+    apellidos: s.apellido,
+    telefono: s.telefono,
+  },
+  feria_actual: s.ubicacion,
+  salud: { asignada: false, detalle: 'La de su expediente de socio' },
+});
+
 /**
- * GET /api/trabajadores?feria_id=&estado=&busqueda=&ingreso_desde=&ingreso_hasta=&page=&limit=
- * RF-FER-06: por feria, estado, nombre, identificación y fecha de ingreso
+ * GET /api/trabajadores?tipo=&feria_id=&estado=&busqueda=&ingreso_desde=&ingreso_hasta=&page=&limit=
+ * RF-FER-06: por feria, estado, nombre, identificación y fecha de ingreso.
+ * `tipo`: feria, triunfo, o nada para los dos.
  */
 export const listarTrabajadores = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -145,11 +183,21 @@ export const listarTrabajadores = async (req: Request, res: Response): Promise<v
     const page = Math.max(1, Number(q.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(q.limit) || 20));
     const where: Prisma.SocioTrabajadorWhereInput = {};
+    const whereTriunfo: Prisma.SocioWhereInput = { es_trabajador_triunfo: true, estado: { not: 'invalido' } };
+
+    const tipo = String(q.tipo ?? '');
+    if (!['', 'feria', 'triunfo'].includes(tipo)) throw new BadRequestError(`Tipo inválido: ${tipo}`);
+    // Quien además tiene expediente de feria sale con ese expediente
+    if (tipo === 'triunfo') where.persona = { socios: { some: { es_trabajador_triunfo: true } } };
+    let conTriunfo = tipo !== 'feria';
 
     if (q.estado) {
       const estado = String(q.estado) as EstadoTrabajador;
       if (!ESTADOS.includes(estado)) throw new BadRequestError(`Estado inválido: ${estado}`);
       where.estado = estado;
+      // Un socio nunca está "inactivo"
+      if (estado === 'inactivo') conTriunfo = false;
+      else whereTriunfo.estado = estado;
     }
 
     if (q.feria_id) {
@@ -157,21 +205,27 @@ export const listarTrabajadores = async (req: Request, res: Response): Promise<v
       if (!Number.isInteger(feriaId) || feriaId <= 0) throw new BadRequestError('Feria inválida');
       // Por la feria ACTUAL: los que ya se fueron de esa feria no aparecen
       where.ferias = { some: { feria_id: feriaId, fecha_fin: null } };
+      whereTriunfo.ubicacion_id = feriaId;
     }
 
     const desde = q.ingreso_desde ? fechaDia(String(q.ingreso_desde), 'Ingreso desde') : null;
     const hasta = q.ingreso_hasta ? fechaDia(String(q.ingreso_hasta), 'Ingreso hasta') : null;
-    if (desde || hasta) where.fecha_ingreso = { ...(desde ? { gte: desde } : {}), ...(hasta ? { lte: hasta } : {}) };
+    if (desde || hasta) {
+      where.fecha_ingreso = { ...(desde ? { gte: desde } : {}), ...(hasta ? { lte: hasta } : {}) };
+      // De los de El Triunfo no hay fecha de ingreso que comparar
+      conTriunfo = false;
+    }
 
     const busqueda = String(q.busqueda ?? '').trim();
     if (busqueda) {
       const digitos = busqueda.replace(/\D/g, '');
       const insensible = Prisma.QueryMode.insensitive;
+      const palabras = busqueda.split(/\s+/);
       where.OR = [
         { codigo_trabajador: { contains: busqueda, mode: insensible } },
         ...(digitos.length >= 3 ? [{ persona: { numero_identificacion: { contains: digitos } } }] : []),
         {
-          AND: busqueda.split(/\s+/).map((palabra) => ({
+          AND: palabras.map((palabra) => ({
             persona: {
               OR: [
                 { nombres: { contains: palabra, mode: insensible } },
@@ -181,22 +235,70 @@ export const listarTrabajadores = async (req: Request, res: Response): Promise<v
           })),
         },
       ];
+      whereTriunfo.OR = [
+        { codigo_socio: { contains: busqueda, mode: insensible } },
+        ...(digitos.length >= 3 ? [{ cedula: { contains: digitos } }] : []),
+        {
+          AND: palabras.map((palabra) => ({
+            OR: [
+              { nombre: { contains: palabra, mode: insensible } },
+              { apellido: { contains: palabra, mode: insensible } },
+            ],
+          })),
+        },
+      ];
     }
 
-    const [total, filas] = await Promise.all([
-      prisma.socioTrabajador.count({ where }),
+    // Primero sólo lo necesario para unir y ordenar; el detalle, de la página
+    const [deFeria, deTriunfo] = await Promise.all([
       prisma.socioTrabajador.findMany({
         where,
-        include: includeTrabajador,
-        orderBy: [{ persona: { apellidos: 'asc' } }, { persona: { nombres: 'asc' } }],
-        skip: (page - 1) * limit,
-        take: limit,
+        select: { id: true, persona_id: true, estado: true, persona: { select: { apellidos: true, nombres: true } } },
       }),
+      conTriunfo
+        ? prisma.socio.findMany({
+            where: whereTriunfo,
+            select: { id: true, persona_id: true, cedula: true, estado: true, apellido: true, nombre: true },
+          })
+        : [],
+    ]);
+    const claves = unirTrabajadores(
+      deFeria.map((t) => ({ ...t, nombre: `${t.persona.apellidos} ${t.persona.nombres}` })),
+      deTriunfo.map((s) => ({ ...s, nombre: `${s.apellido} ${s.nombre}` }))
+    );
+    const total = claves.length;
+    const deLaPagina = claves.slice((page - 1) * limit, page * limit);
+    const ids = (origen: 'feria' | 'triunfo') => deLaPagina.filter((c) => c.origen === origen).map((c) => c.id);
+
+    const [trabajadores, socios] = await Promise.all([
+      prisma.socioTrabajador.findMany({
+        where: { id: { in: ids('feria') } },
+        include: {
+          ...includeTrabajador,
+          persona: {
+            select: {
+              ...includeTrabajador.persona.select,
+              socios: { where: { es_trabajador_triunfo: true }, select: { id: true }, take: 1 },
+            },
+          },
+        },
+      }),
+      prisma.socio.findMany({ where: { id: { in: ids('triunfo') } }, select: selectTriunfo }),
+    ]);
+    const filas = new Map<string, unknown>([
+      ...trabajadores.map((t): [string, unknown] => {
+        const { socios: marcados, ...persona } = t.persona;
+        return [
+          `feria${t.id}`,
+          { ...formatearTrabajador(t), persona, origen: 'feria', es_trabajador_triunfo: marcados.length > 0 },
+        ];
+      }),
+      ...socios.map((s): [string, unknown] => [`triunfo${s.id}`, formatearTriunfo(s)]),
     ]);
 
     res.json({
       success: true,
-      data: filas.map((t) => formatearTrabajador(t)),
+      data: deLaPagina.map((c) => filas.get(`${c.origen}${c.id}`)).filter(Boolean),
       meta: { total, page, totalPages: Math.ceil(total / limit) },
     });
   } catch (error) {

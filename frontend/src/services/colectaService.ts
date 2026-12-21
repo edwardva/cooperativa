@@ -1005,9 +1005,12 @@ export interface AcuerdoPagoMasivo {
   beneficiario: string
   estado: string
   cobertura_texto: string
+  /** Último día de esa semana */
+  cobertura_fecha: string | null
   semanas: number
   tarifa_usd: number
   monto_usd: number
+  monto_bs: number
 }
 
 export interface SocioPagoMasivo {
@@ -1024,6 +1027,7 @@ export interface PreviaPagoMasivo {
   ubicacion: { id: number; codigo: string; nombre: string }
   hasta: { ano: number; semana: number }
   hasta_texto: string
+  hasta_fecha: string
   semana_actual: { ano: number; semana: number }
   semana_actual_texto: string
   tasa: number
@@ -1036,11 +1040,17 @@ export interface PreviaPagoMasivo {
 
 export interface PagoMasivoResumen {
   id: number
+  ubicacion_id: number
+  /** "50-00 · Feria del Este" */
   ubicacion: string
+  feria: string
   ano: number
   semana: number
+  /** Último día de la semana pagada */
+  hasta_fecha: string
   fecha_pago: string
-  documento: string
+  /** Vacío hasta que salud avisa con qué movimiento pagó */
+  documento: string | null
   monto_recibido_bs: number
   monto_calculado_usd: number
   monto_calculado_bs: number
@@ -1052,6 +1062,50 @@ export interface PagoMasivoResumen {
   usuario: string
   created_at: string
   colectas_reversadas: number
+  /** No le queda ningún cobro vigente */
+  reversado: boolean
+  fecha_reverso: string | null
+  motivo_reverso: string | null
+  reversado_por: string
+  vigente_bs: number
+  vigente_usd: number
+}
+
+export interface RenglonPagoMasivo {
+  id: number
+  codigo_socio: string
+  cedula: string
+  socio: string
+  acuerdo: string
+  pagado_hasta: string | null
+  semanas: number
+  monto_usd: number
+  monto_bs: number
+  reversado: boolean
+}
+
+export type PagoMasivoDetalle = PagoMasivoResumen & { renglones: RenglonPagoMasivo[] }
+
+export interface FeriaPorPagar {
+  ubicacion_id: number
+  codigo: string
+  feria: string
+  responsable: string | null
+  socios: number
+  al_dia: number
+  deben: number
+  semanas: number
+  monto_usd: number
+  monto_bs: number
+  ultimo_pago: string | null
+}
+
+export interface FeriasPorPagar {
+  hasta: { ano: number; semana: number }
+  hasta_fecha: string
+  tasa: number
+  ferias: FeriaPorPagar[]
+  totales: { ferias_con_deuda: number; deben: number; monto_usd: number; monto_bs: number }
 }
 
 export const previoPagoMasivoFeria = async (params: {
@@ -1069,7 +1123,7 @@ export const registrarPagoMasivoFeria = async (datos: {
   ano: number
   semana: number
   fecha_pago: string
-  documento: string
+  documento?: string | null
   monto_recibido_bs: number
   observaciones?: string | null
   esperado: { socios: number; monto_usd: number }
@@ -1079,7 +1133,35 @@ export const registrarPagoMasivoFeria = async (datos: {
   return response.data
 }
 
-export const listarPagosMasivosFeria = async (ubicacion_id?: number): Promise<Respuesta<PagoMasivoResumen[]>> => {
-  const response = await apiClient.get('/colecta/masivo-feria', { params: { ubicacion_id } })
-  return response.data
+export interface FiltrosPagosMasivos {
+  ubicacion_id?: number
+  desde?: string
+  hasta?: string
+  estado?: string
+  busqueda?: string
+  page?: number
+  limit?: number
 }
+
+export const listarPagosMasivosFeria = async (
+  params: FiltrosPagosMasivos = {}
+): Promise<
+  Respuesta<PagoMasivoResumen[]> & {
+    totales: { pagos: number; socios: number; calculado_bs: number; calculado_usd: number; recibido_bs: number }
+    meta: { total: number; page: number; totalPages: number }
+  }
+> => (await apiClient.get('/colecta/masivo-feria', { params })).data
+
+export const obtenerPagoMasivoFeria = async (id: number): Promise<Respuesta<PagoMasivoDetalle>> =>
+  (await apiClient.get(`/colecta/masivo-feria/${id}`)).data
+
+export const guardarReferenciaPagoMasivo = async (
+  id: number,
+  datos: { documento: string; fecha_pago?: string }
+): Promise<Respuesta<PagoMasivoDetalle>> => (await apiClient.put(`/colecta/masivo-feria/${id}`, datos)).data
+
+export const reversarPagoMasivoFeria = async (id: number, motivo: string): Promise<Respuesta<PagoMasivoDetalle>> =>
+  (await apiClient.post(`/colecta/masivo-feria/${id}/reversar`, { motivo })).data
+
+export const feriasPorPagarSalud = async (params: { ano?: number; semana?: number }): Promise<Respuesta<FeriasPorPagar>> =>
+  (await apiClient.get('/colecta/masivo-feria/pendientes', { params })).data

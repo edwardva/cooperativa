@@ -18,12 +18,11 @@ import { DIAS_PARA_RETIRAR_AHORRO, MOTIVO_RETIRO } from './morosidadService';
 import { redondear } from './cobroSemanalService';
 import { leerParametroNumerico } from './tarifasService';
 import { deudoresDelAno } from './multasService';
-import { feriasPendientesDelPeriodo, periodoDesdeParametros } from './saludFeriaService';
+import { feriasPorPagar, listarPagosMasivos } from './pagosMasivosConsultaService';
 import { etiquetaFeria } from './trabajadoresService';
 import { aOrdinal, formatearPeriodo, semanaActual, semanaDeFecha, semanasEnAno, type Periodo } from '../utils/calendarioSemanal';
 import { coberturaDe } from './coberturaService';
 import { fechaDia, hoyDia } from '../utils/fechaDia';
-import { etiquetaPeriodo } from '../utils/periodoSalud';
 import { adelantoDelRenglon, nombresEnMayusculas, type Reporte } from '../utils/reportes';
 
 export const REPORTES = {
@@ -88,122 +87,83 @@ const insensible = Prisma.QueryMode.insensitive;
 // RF-REP-03 / HU-19 · Ferias pendientes
 // ============================================
 
-const ESTADO_FERIA = {
-  pagada: 'Pagada',
-  parcial: 'Parcial',
-  pendiente: 'Pendiente',
-  sin_trabajadores: 'Sin trabajadores',
-} as const;
-
+// Los dos reportes salen de los pagos masivos: los pagos por trabajadores ya no
+// se usan y con ellos lo recién pagado no aparecía (20/12)
 const feriasPendientes = async (p: Parametros): Promise<Reporte> => {
-  const ref = await periodoDesdeParametros({ tipo: p.tipo, anio: p.anio, numero: p.numero });
-  const r = await feriasPendientesDelPeriodo(prisma, ref);
+  const r = await feriasPorPagar({ ano: p.anio, semana: p.numero });
   return {
     clave: 'ferias-pendientes',
     titulo: REPORTES['ferias-pendientes'],
-    subtitulo: `${r.periodo.etiqueta} · $${r.tarifa_usd} por trabajador · tasa ${r.tasa}`,
-    columnas: ['Feria', 'Responsable', 'Teléfono', 'Trabajadores', 'Pagados', 'Pendientes', 'Pendiente USD', 'Pendiente Bs', 'Estado'],
+    subtitulo: `Hasta la semana ${r.hasta.semana}, ${diaBD(new Date(r.hasta_fecha))} · tasa ${r.tasa}`,
+    columnas: ['Feria', 'Responsable', 'Teléfono', 'Socios con salud', 'Al día', 'Deben', 'Semanas', 'Pendiente USD', 'Pendiente Bs', 'Último pago'],
     filas: r.ferias.map((f) => [
-      etiquetaFeria(f.feria),
-      f.feria.responsable ?? '',
-      f.feria.telefono ?? '',
-      f.total,
-      f.pagados,
-      f.pendientes,
-      f.monto_pendiente_usd,
-      f.monto_pendiente_bs,
-      ESTADO_FERIA[f.estado],
+      f.feria,
+      f.responsable ?? '',
+      f.telefono ?? '',
+      f.socios,
+      f.al_dia,
+      f.deben,
+      f.semanas,
+      f.monto_usd,
+      f.monto_bs,
+      f.ultimo_pago ? diaLocal(f.ultimo_pago) : '',
     ]),
     totales: [
       { etiqueta: 'Ferias con deuda', valor: r.totales.ferias_con_deuda },
-      { etiqueta: 'Trabajadores pendientes', valor: r.totales.trabajadores_pendientes },
-      { etiqueta: 'Monto pendiente USD', valor: r.totales.monto_pendiente_usd },
+      { etiqueta: 'Socios que deben', valor: r.totales.deben },
+      { etiqueta: 'Pendiente Bs', valor: r.totales.monto_bs },
+      { etiqueta: 'Pendiente USD', valor: r.totales.monto_usd },
     ],
   };
 };
 
 // ============================================
-// RF-REP-02 · Pagos de salud (un renglón por trabajador)
+// RF-REP-02 · Pagos de salud por feria (un renglón por pago masivo)
 // ============================================
 
 const pagosSalud = async (p: Parametros): Promise<Reporte> => {
-  const where: Prisma.PagoSaludTrabajadorWhereInput = {};
-  const filtros: string[] = [];
-
-  if (texto(p, 'feria_id')) where.feria_id = Number(texto(p, 'feria_id'));
-  if (texto(p, 'estado')) {
-    if (p.estado !== 'vigente' && p.estado !== 'anulado') throw new BadRequestError('Estado inválido');
-    where.estado = p.estado;
-    filtros.push(p.estado === 'vigente' ? 'vigentes' : 'anulados');
-  }
-  if (texto(p, 'anio')) {
-    const ref = await periodoDesdeParametros({ tipo: p.tipo, anio: p.anio, numero: p.numero || '1' });
-    where.periodo = { anio: ref.anio, tipo: ref.tipo, ...(texto(p, 'numero') ? { numero: ref.numero } : {}) };
-    filtros.push(texto(p, 'numero') ? etiquetaPeriodo(ref) : `año ${ref.anio}`);
-  }
-  if (texto(p, 'desde') || texto(p, 'hasta')) {
-    const desde = texto(p, 'desde') ? fechaDia(texto(p, 'desde'), 'Desde') : undefined;
-    const hasta = texto(p, 'hasta') ? fechaDia(texto(p, 'hasta'), 'Hasta') : undefined;
-    where.pago = { fecha_pago: { ...(desde ? { gte: desde } : {}), ...(hasta ? { lte: hasta } : {}) } };
-    filtros.push(`pagados ${desde ? `desde ${diaBD(desde)} ` : ''}${hasta ? `hasta ${diaBD(hasta)}` : ''}`.trim());
-  }
-  const trabajador = texto(p, 'trabajador');
-  if (trabajador) {
-    const digitos = trabajador.replace(/\D/g, '');
-    where.trabajador = {
-      OR: [
-        { codigo_trabajador: { contains: trabajador, mode: insensible } },
-        ...(digitos.length >= 3 ? [{ persona: { numero_identificacion: { contains: digitos } } }] : []),
-        { persona: { apellidos: { contains: trabajador, mode: insensible } } },
-      ],
-    };
-    filtros.push(`trabajador "${trabajador}"`);
-  }
-
-  acotar(await prisma.pagoSaludTrabajador.count({ where }));
-  const renglones = await prisma.pagoSaludTrabajador.findMany({
-    where,
-    include: {
-      pago: { select: { id: true, fecha_pago: true, referencia: true } },
-      feria: { select: { codigo: true, nombre: true, direccion: true } },
-      periodo: true,
-      trabajador: {
-        select: {
-          codigo_trabajador: true,
-          persona: { select: { tipo_identificacion: true, numero_identificacion: true, nombres: true, apellidos: true } },
-        },
-      },
+  const r = await listarPagosMasivos(
+    {
+      ubicacion_id: texto(p, 'feria_id') || undefined,
+      estado: texto(p, 'estado') || undefined,
+      desde: texto(p, 'desde') || undefined,
+      hasta: texto(p, 'hasta') || undefined,
+      busqueda: texto(p, 'busqueda') || undefined,
     },
-    orderBy: [{ pago: { fecha_pago: 'desc' } }, { pago_id: 'desc' }, { id: 'asc' }],
-  });
-
-  const vigentes = renglones.filter((r) => r.estado === 'vigente');
-  const anulados = renglones.filter((r) => r.estado === 'anulado');
-  const suma = (lista: typeof renglones) => redondear(lista.reduce((s, r) => s + Number(r.monto_usd), 0));
-
+    { page: 1, limit: MAXIMO_FILAS }
+  );
+  acotar(r.total);
+  const legible = (t: string) => t.split('-').reverse().join('/');
+  const filtros = [
+    ...(texto(p, 'desde') ? [`desde ${legible(texto(p, 'desde'))}`] : []),
+    ...(texto(p, 'hasta') ? [`hasta ${legible(texto(p, 'hasta'))}`] : []),
+    ...(texto(p, 'busqueda') ? [`búsqueda "${texto(p, 'busqueda')}"`] : []),
+  ];
   return {
     clave: 'pagos-salud',
     titulo: REPORTES['pagos-salud'],
     subtitulo: filtros.length ? filtros.join(' · ') : 'Todos los pagos',
-    columnas: ['Fecha de pago', 'Pago #', 'Feria', 'Período', 'Código', 'Trabajador', 'Identificación', 'Monto USD', 'Estado', 'Referencia'],
-    filas: renglones.map((r) => [
-      diaBD(r.pago.fecha_pago),
-      r.pago.id,
-      etiquetaFeria(r.feria),
-      etiquetaPeriodo(r.periodo),
-      r.trabajador.codigo_trabajador,
-      `${r.trabajador.persona.apellidos}, ${r.trabajador.persona.nombres}`,
-      `${r.trabajador.persona.tipo_identificacion}-${r.trabajador.persona.numero_identificacion}`,
-      Number(r.monto_usd),
-      r.estado === 'vigente' ? 'Pagado' : 'Anulado',
-      r.pago.referencia ?? '',
+    columnas: ['Registrado', 'Pago #', 'Feria', 'Pagado hasta', 'Socios', 'Semanas', 'Total USD', 'Total Bs', 'Recibido Bs', 'Fecha de pago', 'Referencia', 'Estado'],
+    filas: r.pagos.map((x) => [
+      diaLocal(x.created_at),
+      x.id,
+      x.feria,
+      legible(x.hasta_fecha),
+      x.cantidad_socios,
+      x.cantidad_semanas,
+      x.monto_calculado_usd,
+      x.monto_calculado_bs,
+      x.monto_recibido_bs,
+      legible(x.fecha_pago),
+      x.documento ?? 'Pendiente',
+      x.reversado ? 'Reversado' : x.colectas_reversadas > 0 ? `${x.colectas_reversadas} cobro(s) reversado(s)` : 'Vigente',
     ]),
     totales: [
-      { etiqueta: 'Trabajadores pagados', valor: vigentes.length },
-      { etiqueta: 'Pagos distintos', valor: new Set(vigentes.map((r) => r.pago.id)).size },
-      { etiqueta: 'Monto vigente USD', valor: suma(vigentes) },
-      { etiqueta: 'Renglones anulados', valor: anulados.length },
-      { etiqueta: 'Monto anulado USD', valor: suma(anulados) },
+      { etiqueta: 'Pagos vigentes', valor: r.totales.pagos },
+      { etiqueta: 'Socios pagados', valor: r.totales.socios },
+      { etiqueta: 'Total vigente Bs', valor: r.totales.calculado_bs },
+      { etiqueta: 'Total vigente USD', valor: r.totales.calculado_usd },
+      { etiqueta: 'Recibido Bs', valor: r.totales.recibido_bs },
     ],
   };
 };

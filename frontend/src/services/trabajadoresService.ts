@@ -74,6 +74,25 @@ export interface NuevoTrabajador {
   observaciones?: string | null
 }
 
+/**
+ * Renglón del listado: el trabajador de feria, o el socio marcado en Socios
+ * como trabajador de El Triunfo (sin expediente de feria ni fecha de ingreso)
+ */
+export interface TrabajadorListado {
+  origen: 'feria' | 'triunfo'
+  /** También el de feria, si además trabaja en El Triunfo */
+  es_trabajador_triunfo: boolean
+  /** Del expediente de trabajador, o del socio si `origen` es triunfo */
+  id: number
+  persona_id: number | null
+  codigo_trabajador: string
+  fecha_ingreso: string | null
+  estado: EstadoTrabajador
+  persona: Omit<Trabajador['persona'], 'id'> & { id: number | null }
+  feria_actual: FeriaResumen | null
+  salud: SaludTrabajador
+}
+
 interface Respuesta<T> {
   success: boolean
   data: T
@@ -82,6 +101,7 @@ interface Respuesta<T> {
 }
 
 export const listarTrabajadores = async (params: {
+  tipo?: string
   busqueda?: string
   feria_id?: number
   estado?: string
@@ -89,7 +109,7 @@ export const listarTrabajadores = async (params: {
   ingreso_hasta?: string
   page?: number
   limit?: number
-}): Promise<Respuesta<Trabajador[]>> => {
+}): Promise<Respuesta<TrabajadorListado[]>> => {
   const response = await apiClient.get('/trabajadores', { params })
   return response.data
 }

@@ -27,7 +27,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import type { ComponentType } from 'react'
 import { Routes, Route, matchPath, useLocation, useNavigate } from 'react-router-dom'
 import type { Location } from 'react-router-dom'
-import { X } from 'lucide-react'
+import { ArrowLeft, X } from 'lucide-react'
 import { create } from 'zustand'
 import { useAuthStore, usePermissions } from '../../store/authStore'
 
@@ -185,6 +185,8 @@ export function BarraPestanas() {
   const usuarioId = useAuthStore((s) => s.user?.id)
 
   if (pestanas.length === 0) return null
+  // `idx` lo lleva el enrutador: 0 es la primera pantalla de la sesión
+  const hayAnterior = ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0
 
   const cerrar = (clave: string) => {
     const p = pestanas.find((x) => x.clave === clave)
@@ -211,6 +213,17 @@ export function BarraPestanas() {
   return (
     <div className="barra-pestanas border-b border-neutral-200 bg-white/70 px-2 backdrop-blur-sm sm:px-4">
       <div className="flex items-end gap-1 overflow-x-auto pt-2" role="tablist">
+        {/* Retroceder, siempre en el mismo sitio (pedido del 20/12) */}
+        <button
+          type="button"
+          onClick={() => navigate(-1)}
+          disabled={!hayAnterior}
+          title="Volver a la pantalla anterior"
+          className="mb-1 mr-1 inline-flex flex-shrink-0 items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-sm font-medium text-neutral-700 hover:bg-neutral-50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Volver
+        </button>
         {pestanas.map((p) => {
           const esActiva = p.clave === activa
           return (
