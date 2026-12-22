@@ -94,7 +94,7 @@ async function main() {
       ok(`${rol.nombre}: todos los modulos`);
     }
   }
-  if (roles.some((r) => !((r.permisos ?? {}) as any).colecta)) {
+  if (!roles.some((r) => ((r.permisos ?? {}) as any).colecta)) {
     mal('NINGUN rol tiene permiso "colecta" -> el modulo responde 403 completo');
     fallas++;
   }

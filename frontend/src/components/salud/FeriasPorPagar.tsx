@@ -85,8 +85,9 @@ export const FeriasPorPagar = ({ version, onCobrar }: Props) => {
                 { label: 'Socios que deben', value: String(datos!.totales.deben) },
                 { label: 'Pendiente Bs', value: money(datos!.totales.monto_bs) },
                 { label: 'Pendiente $', value: money(datos!.totales.monto_usd) },
+                { label: 'Registrado por cobrar Bs', value: money(datos!.totales.por_cobrar_bs) },
               ],
-              columnas: ['Feria', 'Responsable', 'Socios con salud', 'Al día', 'Deben', 'Pendiente $', 'Pendiente Bs'],
+              columnas: ['Feria', 'Responsable', 'Socios con salud', 'Al día', 'Deben', 'Pendiente $', 'Pendiente Bs', 'Por cobrar Bs'],
               filas: datos!.ferias.map((f) => [
                 f.feria,
                 f.responsable ?? '—',
@@ -95,8 +96,9 @@ export const FeriasPorPagar = ({ version, onCobrar }: Props) => {
                 String(f.deben),
                 money(f.monto_usd),
                 money(f.monto_bs),
+                money(f.por_cobrar_bs),
               ]),
-              totales: ['TOTAL', '', '', '', String(datos!.totales.deben), money(datos!.totales.monto_usd), money(datos!.totales.monto_bs)],
+              totales: ['TOTAL', '', '', '', String(datos!.totales.deben), money(datos!.totales.monto_usd), money(datos!.totales.monto_bs), money(datos!.totales.por_cobrar_bs)],
             })}
           />
         </div>
@@ -114,6 +116,11 @@ export const FeriasPorPagar = ({ version, onCobrar }: Props) => {
             Hasta la {semanaYFecha(datos.hasta.semana, datos.hasta_fecha).toLowerCase()}: {datos.totales.ferias_con_deuda} feria(s) con
             deuda por <strong>Bs {money(datos.totales.monto_bs)}</strong>{' '}
             <span className="text-emerald-600">${money(datos.totales.monto_usd)}</span>
+            {datos.totales.por_cobrar_bs > 0 && (
+              <span className="ml-2 text-amber-700">
+                · Registrado y por cobrar: <strong>Bs {money(datos.totales.por_cobrar_bs)}</strong>
+              </span>
+            )}
           </p>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -124,6 +131,7 @@ export const FeriasPorPagar = ({ version, onCobrar }: Props) => {
                   <th className="px-4 py-2 text-right">Al día</th>
                   <th className="px-4 py-2 text-right">Deben</th>
                   <th className="px-4 py-2 text-right">Pendiente Bs</th>
+                  <th className="px-4 py-2 text-right">Por cobrar Bs</th>
                   <th className="px-4 py-2">Último pago</th>
                   <th className="px-4 py-2" />
                 </tr>
@@ -144,6 +152,9 @@ export const FeriasPorPagar = ({ version, onCobrar }: Props) => {
                     <td className="whitespace-nowrap px-4 py-2 text-right">
                       {money(f.monto_bs)}
                       <span className="block text-xs text-emerald-600">${money(f.monto_usd)}</span>
+                    </td>
+                    <td className={`whitespace-nowrap px-4 py-2 text-right ${f.por_cobrar_bs > 0 ? 'font-medium text-amber-700' : 'text-neutral-400'}`}>
+                      {money(f.por_cobrar_bs)}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2">{f.ultimo_pago ? diaYHora(f.ultimo_pago) : '—'}</td>
                     <td className="px-4 py-2 text-right">

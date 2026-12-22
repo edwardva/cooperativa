@@ -95,7 +95,7 @@ const feriasPendientes = async (p: Parametros): Promise<Reporte> => {
     clave: 'ferias-pendientes',
     titulo: REPORTES['ferias-pendientes'],
     subtitulo: `Hasta la semana ${r.hasta.semana}, ${diaBD(new Date(r.hasta_fecha))} · tasa ${r.tasa}`,
-    columnas: ['Feria', 'Responsable', 'Teléfono', 'Socios con salud', 'Al día', 'Deben', 'Semanas', 'Pendiente USD', 'Pendiente Bs', 'Último pago'],
+    columnas: ['Feria', 'Responsable', 'Teléfono', 'Socios con salud', 'Al día', 'Deben', 'Semanas', 'Pendiente USD', 'Pendiente Bs', 'Registrado por cobrar Bs', 'Último pago'],
     filas: r.ferias.map((f) => [
       f.feria,
       f.responsable ?? '',
@@ -106,6 +106,7 @@ const feriasPendientes = async (p: Parametros): Promise<Reporte> => {
       f.semanas,
       f.monto_usd,
       f.monto_bs,
+      f.por_cobrar_bs,
       f.ultimo_pago ? diaLocal(f.ultimo_pago) : '',
     ]),
     totales: [
@@ -113,6 +114,7 @@ const feriasPendientes = async (p: Parametros): Promise<Reporte> => {
       { etiqueta: 'Socios que deben', valor: r.totales.deben },
       { etiqueta: 'Pendiente Bs', valor: r.totales.monto_bs },
       { etiqueta: 'Pendiente USD', valor: r.totales.monto_usd },
+      { etiqueta: 'Registrado por cobrar Bs', valor: r.totales.por_cobrar_bs },
     ],
   };
 };
@@ -156,7 +158,7 @@ const pagosSalud = async (p: Parametros): Promise<Reporte> => {
       x.monto_recibido_bs,
       legible(x.fecha_pago),
       x.documento ?? 'Pendiente',
-      x.reversado ? 'Reversado' : x.colectas_reversadas > 0 ? `${x.colectas_reversadas} cobro(s) reversado(s)` : 'Vigente',
+      x.reversado ? 'Reversado' : x.por_cobrar ? 'Por cobrar' : x.colectas_reversadas > 0 ? `${x.colectas_reversadas} cobro(s) reversado(s)` : 'Vigente',
     ]),
     totales: [
       { etiqueta: 'Pagos vigentes', valor: r.totales.pagos },
@@ -164,6 +166,7 @@ const pagosSalud = async (p: Parametros): Promise<Reporte> => {
       { etiqueta: 'Total vigente Bs', valor: r.totales.calculado_bs },
       { etiqueta: 'Total vigente USD', valor: r.totales.calculado_usd },
       { etiqueta: 'Recibido Bs', valor: r.totales.recibido_bs },
+      { etiqueta: 'Por cobrar Bs', valor: r.totales.por_cobrar_bs },
     ],
   };
 };

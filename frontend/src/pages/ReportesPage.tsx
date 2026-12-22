@@ -69,6 +69,7 @@ const REPORTES: Definicion[] = [
         opciones: [
           { valor: '', texto: 'Todos' },
           { valor: 'vigente', texto: 'Vigentes' },
+          { valor: 'por_cobrar', texto: 'Por cobrar' },
           { valor: 'sin_referencia', texto: 'Sin referencia' },
           { valor: 'reversado', texto: 'Reversados' },
         ],

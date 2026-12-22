@@ -38,6 +38,7 @@ import {
   previoPagoMasivoFeria,
   registrarPagoMasivoFeria,
   reversarPagoMasivoFeria,
+  cobrarPagoMasivoFeria,
 } from '../controllers/pagoMasivoFeriaController';
 import { authenticate } from '../middleware/authenticate';
 import { authorize } from '../middleware/authorize';
@@ -90,6 +91,8 @@ router.get('/masivo-feria/:id', authorize('colecta', 'read'), obtenerPagoMasivoF
 router.post('/masivo-feria', authorize('colecta', 'create'), registrarPagoMasivoFeria);
 /** La referencia se carga después; el reverso, el mismo día y con motivo */
 router.put('/masivo-feria/:id', authorize('colecta', 'create'), actualizarReferenciaPagoMasivo);
+// Salud pagó lo que quedó por cobrar (21/12)
+router.post('/masivo-feria/:id/cobrar', authorize('colecta', 'create'), cobrarPagoMasivoFeria);
 router.post('/masivo-feria/:id/reversar', authorize('colecta', 'delete'), reversarPagoMasivoFeria);
 
 router.get('/cierres', authorize('colecta', 'read'), listarCierresCaja);
