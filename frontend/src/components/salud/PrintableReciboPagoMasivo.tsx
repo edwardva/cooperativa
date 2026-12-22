@@ -15,11 +15,12 @@ export const PrintableReciboPagoMasivo = ({ pago, onCerrar }: { pago: PagoMasivo
     return () => document.body.classList.remove('print-portal-active')
   }, [])
 
-  const diferencia = Math.round((pago.monto_recibido_bs - pago.monto_calculado_bs) * 100) / 100
+  const diferencia = pago.por_cobrar ? 0 : Math.round((pago.monto_recibido_bs - pago.monto_calculado_bs) * 100) / 100
   const datos: [string, string][] = [
     ['Feria', pago.feria],
     ['Pagado hasta', semanaYFecha(pago.semana, pago.hasta_fecha)],
-    ['Fecha del pago', dia(pago.fecha_pago)],
+    ...(pago.por_cobrar ? [] : ([['Fecha del pago', dia(pago.fecha_pago)]] as [string, string][])),
+    ['Estado', pago.por_cobrar ? 'PENDIENTE POR COBRAR' : 'Cobrado'],
     ['Referencia', pago.documento ?? 'Pendiente'],
     ['Socios', String(pago.cantidad_socios)],
     ['Acuerdos de salud', String(pago.cantidad_acuerdos)],
@@ -84,10 +85,17 @@ export const PrintableReciboPagoMasivo = ({ pago, onCerrar }: { pago: PagoMasivo
                 <td className="num">Bs {money(diferencia)}</td>
               </tr>
             )}
-            <tr className="total">
-              <td>Total pagado</td>
-              <td className="num">Bs {money(pago.monto_recibido_bs)}</td>
-            </tr>
+            {pago.por_cobrar ? (
+              <tr className="total">
+                <td>Total por cobrar</td>
+                <td className="num">Bs {money(pago.vigente_bs)}</td>
+              </tr>
+            ) : (
+              <tr className="total">
+                <td>Total pagado</td>
+                <td className="num">Bs {money(pago.monto_recibido_bs)}</td>
+              </tr>
+            )}
           </tbody>
         </table>
         {!pago.reversado && pago.colectas_reversadas > 0 && (

@@ -25,12 +25,13 @@ const control =
 const ESTADOS = [
   { value: '', label: 'Todos' },
   { value: 'vigente', label: 'Vigentes' },
+  { value: 'por_cobrar', label: 'Por cobrar' },
   { value: 'sin_referencia', label: 'Sin referencia' },
   { value: 'reversado', label: 'Reversados' },
 ]
 
 const textoEstado = (p: PagoMasivoResumen) =>
-  p.reversado ? 'Reversado' : p.colectas_reversadas > 0 ? `${p.colectas_reversadas} cobro(s) reversado(s)` : 'Vigente'
+  p.reversado ? 'Reversado' : p.por_cobrar ? 'Por cobrar' : p.colectas_reversadas > 0 ? `${p.colectas_reversadas} cobro(s) reversado(s)` : 'Vigente'
 
 interface Props {
   ubicaciones: Ubicacion[]
@@ -117,6 +118,7 @@ export const HistorialPagosMasivos = ({ ubicaciones, version, puedeEditar, puede
         { label: 'Socios pagados', value: String(suma?.socios ?? 0) },
         { label: 'Total Bs', value: money(suma?.calculado_bs) },
         { label: 'Total $', value: money(suma?.calculado_usd) },
+        { label: 'Por cobrar Bs', value: money(suma?.por_cobrar_bs) },
       ],
       columnas: ['N°', 'Registrado', 'Feria', 'Pagado hasta', 'Socios', 'Total Bs', 'Recibido Bs', 'Fecha de pago', 'Referencia', 'Estado'],
       filas: todos.map((p) => [
@@ -128,7 +130,7 @@ export const HistorialPagosMasivos = ({ ubicaciones, version, puedeEditar, puede
         money(p.monto_calculado_bs),
         money(p.monto_recibido_bs),
         dia(p.fecha_pago),
-        p.documento ?? 'Pendiente',
+        p.por_cobrar ? 'Por cobrar' : (p.documento ?? 'Pendiente'),
         textoEstado(p),
       ]),
       nota: 'Los totales no incluyen lo reversado.',
@@ -187,13 +189,14 @@ export const HistorialPagosMasivos = ({ ubicaciones, version, puedeEditar, puede
       )}
 
       {totales && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           {(
             [
               ['Pagos vigentes', String(totales.pagos), ''],
               ['Socios pagados', String(totales.socios), ''],
               ['Total calculado', `Bs ${money(totales.calculado_bs)}`, `$${money(totales.calculado_usd)}`],
               ['Total recibido', `Bs ${money(totales.recibido_bs)}`, ''],
+              ['Por cobrar', `Bs ${money(totales.por_cobrar_bs)}`, `$${money(totales.por_cobrar_usd)}`],
             ] as const
           ).map(([t, v, verde]) => (
             <Card key={t} className="p-3">
@@ -246,9 +249,9 @@ export const HistorialPagosMasivos = ({ ubicaciones, version, puedeEditar, puede
                     {money(p.monto_calculado_bs)}
                     <span className="block text-xs text-emerald-600">${money(p.monto_calculado_usd)}</span>
                   </td>
-                  <td className="px-4 py-2">{p.documento ?? <Badge variant="warning">Pendiente</Badge>}</td>
+                  <td className="px-4 py-2">{p.documento ?? (p.por_cobrar ? '—' : <Badge variant="warning">Pendiente</Badge>)}</td>
                   <td className="px-4 py-2">
-                    <Badge variant={p.reversado ? 'error' : p.colectas_reversadas > 0 ? 'warning' : 'success'}>{textoEstado(p)}</Badge>
+                    <Badge variant={p.reversado ? 'error' : p.por_cobrar || p.colectas_reversadas > 0 ? 'warning' : 'success'}>{textoEstado(p)}</Badge>
                   </td>
                 </tr>
               ))}

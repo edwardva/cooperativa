@@ -20,7 +20,7 @@ import { resolverTasaSemanal } from './tasaCambioService';
 
 type Filtros = Record<string, string | undefined>;
 
-const ESTADOS = ['', 'vigente', 'reversado', 'sin_referencia'];
+const ESTADOS = ['', 'vigente', 'reversado', 'sin_referencia', 'por_cobrar'];
 
 const condiciones = (f: Filtros): Prisma.PagoMasivoFeriaWhereInput => {
   const and: Prisma.PagoMasivoFeriaWhereInput[] = [];
@@ -47,7 +47,8 @@ const condiciones = (f: Filtros): Prisma.PagoMasivoFeriaWhereInput => {
   const conVigentes: Prisma.PagoMasivoFeriaWhereInput = { colectas: { some: { reversada: false } } };
   if (estado === 'reversado') and.push({ NOT: conVigentes });
   else if (estado) and.push(conVigentes);
-  if (estado === 'sin_referencia') and.push({ documento: null });
+  if (estado === 'sin_referencia') and.push({ documento: null, por_cobrar: false });
+  if (estado === 'por_cobrar') and.push({ por_cobrar: true });
 
   const busqueda = (f.busqueda ?? '').trim();
   if (busqueda) {
@@ -78,7 +79,7 @@ const formatear = async (pagos: PagoBD[]) => {
       select: { id: true, codigo: true, nombre: true, direccion: true },
     }),
     prisma.usuario.findMany({
-      where: { id: { in: [...new Set(pagos.flatMap((p) => [p.usuario_id, p.reversado_por ?? p.usuario_id]))] } },
+      where: { id: { in: [...new Set(pagos.flatMap((p) => [p.usuario_id, p.reversado_por ?? p.usuario_id, p.cobrado_por ?? p.usuario_id]))] } },
       select: { id: true, username: true, nombre_completo: true },
     }),
     prisma.colecta.groupBy({
@@ -108,6 +109,7 @@ const formatear = async (pagos: PagoBD[]) => {
       hasta_fecha: rangoDeSemana({ ano: p.ano, semana: p.semana }).fin,
       usuario: nombre(p.usuario_id),
       reversado_por: nombre(p.reversado_por),
+      cobrado_por: nombre(p.cobrado_por),
       reversado: !vigentes,
       colectas_reversadas: reversadas?._count._all ?? 0,
       vigente_bs: Number(vigentes?._sum.monto_total_bs ?? 0),
@@ -118,7 +120,7 @@ const formatear = async (pagos: PagoBD[]) => {
 
 export const listarPagosMasivos = async (f: Filtros, { page, limit }: { page: number; limit: number }) => {
   const where = condiciones(f);
-  const [total, pagos, vigente, recibido] = await Promise.all([
+  const [total, pagos, vigente, recibido, porCobrar] = await Promise.all([
     prisma.pagoMasivoFeria.count({ where }),
     prisma.pagoMasivoFeria.findMany({
       where,
@@ -136,6 +138,10 @@ export const listarPagosMasivos = async (f: Filtros, { page, limit }: { page: nu
       _count: { _all: true },
       _sum: { monto_recibido_bs: true },
     }),
+    prisma.colecta.aggregate({
+      where: { reversada: false, pago_masivo: { is: { AND: [where, { por_cobrar: true }] } } },
+      _sum: { monto_total_bs: true, monto_total_usd: true },
+    }),
   ]);
   return {
     total,
@@ -147,6 +153,8 @@ export const listarPagosMasivos = async (f: Filtros, { page, limit }: { page: nu
       calculado_bs: Number(vigente._sum.monto_total_bs ?? 0),
       calculado_usd: Number(vigente._sum.monto_total_usd ?? 0),
       recibido_bs: Number(recibido._sum.monto_recibido_bs ?? 0),
+      por_cobrar_bs: Number(porCobrar._sum.monto_total_bs ?? 0),
+      por_cobrar_usd: Number(porCobrar._sum.monto_total_usd ?? 0),
     },
   };
 };
@@ -211,12 +219,17 @@ export const feriasPorPagar = async (f: Filtros) => {
   ]);
   const filas = [];
   for (const u of ferias) {
-    const [previa, ultimo] = await Promise.all([
+    const [previa, ultimo, debe] = await Promise.all([
       previaPagoMasivo(prisma, { ubicacionId: u.id, hasta, tarifas, actual }),
       prisma.pagoMasivoFeria.findFirst({
         where: { ubicacion_id: u.id, colectas: { some: { reversada: false } } },
         orderBy: { created_at: 'desc' },
         select: { created_at: true },
+      }),
+      // Pagos ya registrados que salud no ha pagado todavía
+      prisma.colecta.aggregate({
+        where: { reversada: false, pago_masivo: { is: { ubicacion_id: u.id, por_cobrar: true } } },
+        _sum: { monto_total_bs: true },
       }),
     ]);
     filas.push({
@@ -232,6 +245,7 @@ export const feriasPorPagar = async (f: Filtros) => {
       monto_usd: previa.resumen.monto_usd,
       monto_bs: montoBsDePrevia(previa, tasa),
       ultimo_pago: ultimo?.created_at ?? null,
+      por_cobrar_bs: Number(debe._sum.monto_total_bs ?? 0),
     });
   }
   return {
@@ -245,6 +259,7 @@ export const feriasPorPagar = async (f: Filtros) => {
       deben: filas.reduce((t, x) => t + x.deben, 0),
       monto_usd: redondear(filas.reduce((t, x) => t + x.monto_usd, 0)),
       monto_bs: redondear(filas.reduce((t, x) => t + x.monto_bs, 0)),
+      por_cobrar_bs: redondear(filas.reduce((t, x) => t + x.por_cobrar_bs, 0)),
     },
   };
 };

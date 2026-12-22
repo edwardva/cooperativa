@@ -35,11 +35,15 @@ export const DetallePagoMasivo = ({ id, puedeEditar, puedeReversar, onCerrar, on
   const [fecha, setFecha] = useState('')
   const [motivo, setMotivo] = useState<string | null>(null)
   const [ocupado, setOcupado] = useState(false)
+  const [recibido, setRecibido] = useState('')
+  const [aceptar, setAceptar] = useState(false)
 
   const poner = (p: PagoMasivoDetalle) => {
     setPago(p)
     setReferencia(p.documento ?? '')
-    setFecha(p.fecha_pago.slice(0, 10))
+    setFecha(p.por_cobrar ? hoyISO() : p.fecha_pago.slice(0, 10))
+    setRecibido(p.por_cobrar ? String(p.vigente_bs) : '')
+    setAceptar(false)
   }
 
   useEffect(() => {
@@ -80,6 +84,23 @@ export const DetallePagoMasivo = ({ id, puedeEditar, puedeReversar, onCerrar, on
     void hacer(
       () => colectaService.guardarReferenciaPagoMasivo(pago.id, { documento: referencia.trim(), fecha_pago: fecha || undefined }),
       'Referencia guardada'
+    )
+  }
+  const diferencia = pago ? Math.round((Number(recibido || 0) - pago.vigente_bs) * 100) / 100 : 0
+  const hayDiferencia = Math.abs(diferencia) > 0.009
+  const cobrar = () => {
+    if (!pago || ocupado) return
+    if (!(Number(recibido) > 0)) return setError('Indique el monto recibido')
+    if (hayDiferencia && !aceptar) return setError('El monto no coincide con lo pendiente: marque que acepta la diferencia')
+    void hacer(
+      () =>
+        colectaService.cobrarPagoMasivoFeria(pago.id, {
+          documento: referencia.trim() || null,
+          fecha_pago: fecha,
+          monto_recibido_bs: Number(recibido),
+          aceptar_diferencia: aceptar,
+        }),
+      'Cobro registrado: el pago ya no está pendiente'
     )
   }
   const reversar = () => {
@@ -131,7 +152,7 @@ export const DetallePagoMasivo = ({ id, puedeEditar, puedeReversar, onCerrar, on
                   filtros: [
                     { label: 'Ubicación', value: pago.feria },
                     { label: 'Hasta', value: semanaYFecha(pago.semana, pago.hasta_fecha) },
-                    { label: 'Referencia', value: pago.documento ?? 'Pendiente' },
+                    { label: 'Referencia', value: pago.por_cobrar ? 'Pendiente por cobrar' : (pago.documento ?? 'Pendiente') },
                   ],
                   columnas: ['Expediente', 'Acuerdo', 'Socio', 'Pagado hasta', 'Semanas', 'Monto $', 'Monto Bs'],
                   columnasMayusculas: ['Socio'],
@@ -164,7 +185,7 @@ export const DetallePagoMasivo = ({ id, puedeEditar, puedeReversar, onCerrar, on
                   ['Socios', pago.cantidad_socios],
                   ['Semanas', pago.cantidad_semanas],
                   ['Total calculado', `Bs ${money(pago.monto_calculado_bs)}`],
-                  ['Total recibido', `Bs ${money(pago.monto_recibido_bs)}`],
+                  pago.por_cobrar ? ['Por cobrar', `Bs ${money(pago.vigente_bs)}`] : ['Total recibido', `Bs ${money(pago.monto_recibido_bs)}`],
                   ['En dólares', `$${money(pago.monto_calculado_usd)}`],
                 ] as const
               ).map(([k, v]) => (
@@ -175,7 +196,55 @@ export const DetallePagoMasivo = ({ id, puedeEditar, puedeReversar, onCerrar, on
               ))}
             </dl>
 
-            {!pago.reversado && puedeEditar && (
+            {!pago.reversado && pago.por_cobrar && puedeEditar && (
+              <section className="rounded-lg border border-amber-300 bg-amber-50 p-4">
+                <p className="font-semibold text-amber-900">Pendiente por cobrar: Bs {money(pago.vigente_bs)}</p>
+                <p className="mb-3 text-amber-800">Cuando salud pague, registre aquí el cobro.</p>
+                <div
+                  className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto]"
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter' || e.target instanceof HTMLButtonElement) return
+                    e.preventDefault()
+                    cobrar()
+                  }}
+                >
+                  <label className="font-medium text-neutral-700">
+                    <span className="mb-1 block">Referencia</span>
+                    <input value={referencia} maxLength={50} onChange={(e) => setReferencia(e.target.value)} className={control} />
+                  </label>
+                  <label className="font-medium text-neutral-700">
+                    <span className="mb-1 block">Fecha en que pagaron</span>
+                    <input type="date" max={hoyISO()} value={fecha} onChange={(e) => setFecha(e.target.value)} className={control} />
+                  </label>
+                  <label className="font-medium text-neutral-700">
+                    <span className="mb-1 block">Monto recibido Bs</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={recibido}
+                      onChange={(e) => {
+                        setRecibido(e.target.value)
+                        setAceptar(false)
+                      }}
+                      className={control}
+                    />
+                  </label>
+                  <Button onClick={cobrar} disabled={ocupado || (hayDiferencia && !aceptar)}>
+                    {ocupado ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                    Registrar cobro
+                  </Button>
+                </div>
+                {hayDiferencia && (
+                  <label className="mt-3 flex items-center gap-2 text-amber-900">
+                    <input type="checkbox" checked={aceptar} onChange={(e) => setAceptar(e.target.checked)} />
+                    El monto difiere de lo pendiente en Bs {money(diferencia)}. Acepto registrarlo así.
+                  </label>
+                )}
+              </section>
+            )}
+
+            {!pago.reversado && !pago.por_cobrar && puedeEditar && (
               <section className={`rounded-lg border p-4 ${pago.documento ? 'border-neutral-200' : 'border-amber-300 bg-amber-50'}`}>
                 <p className="mb-3 font-semibold text-neutral-900">
                   {pago.documento ? 'Referencia del pago' : 'Falta la referencia: agréguela cuando salud la avise'}

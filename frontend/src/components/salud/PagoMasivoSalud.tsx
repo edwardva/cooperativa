@@ -48,6 +48,8 @@ export function PagoMasivoSalud({ puedeRegistrar, pedido, cambios, onRegistrado,
   const [soloConDeuda, setSoloConDeuda] = useState(true)
   const [pago, setPago] = useState({ fecha_pago: hoyISO(), documento: '', monto_recibido_bs: '', observaciones: '' })
   const [aceptarDiferencia, setAceptarDiferencia] = useState(false)
+  // La feria a veces no paga el mismo día: se registra y queda por cobrar (21/12)
+  const [porCobrar, setPorCobrar] = useState(false)
   const [confirmando, setConfirmando] = useState(false)
   const [registrando, setRegistrando] = useState(false)
   const [error, setError] = useState('')
@@ -145,7 +147,7 @@ export function PagoMasivoSalud({ puedeRegistrar, pedido, cambios, onRegistrado,
   const yaAlDia = previa ? previa.socios.length - previa.resumen.socios : 0
   const recibido = Number(pago.monto_recibido_bs || 0)
   const diferencia = previa ? redondear(recibido - previa.monto_bs) : 0
-  const hayDiferencia = Math.abs(diferencia) > 0.009
+  const hayDiferencia = !porCobrar && Math.abs(diferencia) > 0.009
 
   const registrar = async () => {
     if (!previa) return
@@ -162,7 +164,8 @@ export function PagoMasivoSalud({ puedeRegistrar, pedido, cambios, onRegistrado,
         semana: previa.hasta.semana,
         fecha_pago: pago.fecha_pago,
         documento: pago.documento.trim() || null,
-        monto_recibido_bs: recibido,
+        monto_recibido_bs: porCobrar ? 0 : recibido,
+        por_cobrar: porCobrar,
         observaciones: pago.observaciones.trim() || null,
         esperado: { socios: previa.resumen.socios, monto_usd: previa.resumen.monto_usd },
         aceptar_diferencia: aceptarDiferencia,
@@ -171,11 +174,16 @@ export function PagoMasivoSalud({ puedeRegistrar, pedido, cambios, onRegistrado,
       setAviso(
         `Pago N° ${d.id} registrado: ${d.socios} socio(s) de ${previa.ubicacion.nombre} quedaron pagados hasta la ` +
           `${semanaYFecha(previa.hasta.semana, previa.hasta_fecha).toLowerCase()} (Bs ${money(d.monto_bs)} · $${money(d.monto_usd)}).` +
-          (pago.documento.trim() ? '' : ' Falta la referencia: se agrega después desde el historial.')
+          (porCobrar
+            ? ' Quedó PENDIENTE POR COBRAR: cuando salud pague, márquelo cobrado desde el historial.'
+            : pago.documento.trim()
+              ? ''
+              : ' Falta la referencia: se agrega después desde el historial.')
       )
       setPrevia(null)
       setConfirmando(false)
       setPago({ fecha_pago: hoyISO(), documento: '', monto_recibido_bs: '', observaciones: '' })
+      setPorCobrar(false)
       onRegistrado()
       // El pago ya está hecho: si esto falla sólo falta el botón del recibo
       colectaService
@@ -376,40 +384,78 @@ export function PagoMasivoSalud({ puedeRegistrar, pedido, cambios, onRegistrado,
           {puedeRegistrar && previa.resumen.socios > 0 && (
             <Card className="p-4">
               <h3 className="mb-3 text-sm font-semibold text-neutral-800">Datos del pago de la feria</h3>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <label className={labelClass}>
-                  <span className="mb-1.5 block">Fecha del pago *</span>
-                  <input
-                    type="date"
-                    max={hoyISO()}
-                    value={pago.fecha_pago}
-                    onChange={(e) => setPago({ ...pago, fecha_pago: e.target.value })}
-                    className={controlClass}
-                  />
-                </label>
-                <label className={labelClass}>
-                  <span className="mb-1.5 block">Referencia (si aún no la tiene, déjela vacía)</span>
-                  <input
-                    value={pago.documento}
-                    maxLength={50}
-                    onChange={(e) => setPago({ ...pago, documento: e.target.value })}
-                    className={controlClass}
-                  />
-                </label>
-                <label className={labelClass}>
-                  <span className="mb-1.5 block">Monto recibido Bs * (calculado {money(previa.monto_bs)})</span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    value={pago.monto_recibido_bs}
-                    onChange={(e) => {
-                      setPago({ ...pago, monto_recibido_bs: e.target.value })
-                      setAceptarDiferencia(false)
+              <div className="mb-4 flex flex-wrap gap-2" role="radiogroup" aria-label="¿La feria ya pagó?">
+                {(
+                  [
+                    [false, 'Ya pagaron'],
+                    [true, 'Pendiente por cobrar'],
+                  ] as const
+                ).map(([valor, texto]) => (
+                  <button
+                    key={texto}
+                    type="button"
+                    role="radio"
+                    aria-checked={porCobrar === valor}
+                    onClick={() => {
+                      setPorCobrar(valor)
+                      setConfirmando(false)
                     }}
-                    className={controlClass}
-                  />
-                </label>
+                    className={`rounded-lg border px-4 py-2 text-sm font-medium transition ${
+                      porCobrar === valor
+                        ? valor
+                          ? 'border-amber-400 bg-amber-50 text-amber-900'
+                          : 'border-primary-500 bg-primary-50 text-primary-800'
+                        : 'border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50'
+                    }`}
+                  >
+                    {texto}
+                  </button>
+                ))}
+              </div>
+              {porCobrar && (
+                <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  Los socios quedan pagados hasta la semana elegida y el pago queda <strong>por cobrar</strong> (Bs{' '}
+                  {money(previa.monto_bs)}). Cuando salud pague, se marca cobrado desde el historial con la referencia y el monto.
+                </p>
+              )}
+              <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${porCobrar ? 'lg:grid-cols-1' : 'lg:grid-cols-4'}`}>
+                {!porCobrar && (
+                  <>
+                    <label className={labelClass}>
+                      <span className="mb-1.5 block">Fecha del pago *</span>
+                      <input
+                        type="date"
+                        max={hoyISO()}
+                        value={pago.fecha_pago}
+                        onChange={(e) => setPago({ ...pago, fecha_pago: e.target.value })}
+                        className={controlClass}
+                      />
+                    </label>
+                    <label className={labelClass}>
+                      <span className="mb-1.5 block">Referencia (si aún no la tiene, déjela vacía)</span>
+                      <input
+                        value={pago.documento}
+                        maxLength={50}
+                        onChange={(e) => setPago({ ...pago, documento: e.target.value })}
+                        className={controlClass}
+                      />
+                    </label>
+                    <label className={labelClass}>
+                      <span className="mb-1.5 block">Monto recibido Bs * (calculado {money(previa.monto_bs)})</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        value={pago.monto_recibido_bs}
+                        onChange={(e) => {
+                          setPago({ ...pago, monto_recibido_bs: e.target.value })
+                          setAceptarDiferencia(false)
+                        }}
+                        className={controlClass}
+                      />
+                    </label>
+                  </>
+                )}
                 <label className={labelClass}>
                   <span className="mb-1.5 block">Observaciones</span>
                   <input
@@ -429,13 +475,14 @@ export function PagoMasivoSalud({ puedeRegistrar, pedido, cambios, onRegistrado,
               <div className="mt-4 flex justify-end gap-2">
                 {!confirmando ? (
                   <Button onClick={() => setConfirmando(true)} disabled={hayDiferencia && !aceptarDiferencia}>
-                    Registrar pago de {previa.resumen.socios} socio(s)
+                    {porCobrar ? 'Registrar por cobrar' : 'Registrar pago'} de {previa.resumen.socios} socio(s)
                   </Button>
                 ) : (
                   <>
                     <span className="self-center text-sm text-neutral-700">
                       Se pagarán {previa.resumen.acuerdos} acuerdo(s) de {previa.resumen.socios} socio(s) hasta la{' '}
-                      {semanaYFecha(previa.hasta.semana, previa.hasta_fecha).toLowerCase()}. ¿Confirma?
+                      {semanaYFecha(previa.hasta.semana, previa.hasta_fecha).toLowerCase()}
+                      {porCobrar ? `, quedando por cobrar Bs ${money(previa.monto_bs)}` : ''}. ¿Confirma?
                     </span>
                     <Button variant="secondary" onClick={() => setConfirmando(false)} disabled={registrando}>
                       Volver

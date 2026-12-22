@@ -1067,6 +1067,10 @@ export interface PagoMasivoResumen {
   fecha_reverso: string | null
   motivo_reverso: string | null
   reversado_por: string
+  /** Registrado sin que la feria haya pagado todavía (21/12) */
+  por_cobrar: boolean
+  fecha_cobro: string | null
+  cobrado_por: string
   vigente_bs: number
   vigente_usd: number
 }
@@ -1098,6 +1102,8 @@ export interface FeriaPorPagar {
   monto_usd: number
   monto_bs: number
   ultimo_pago: string | null
+  /** Pagos ya registrados que salud no ha pagado */
+  por_cobrar_bs: number
 }
 
 export interface FeriasPorPagar {
@@ -1105,7 +1111,7 @@ export interface FeriasPorPagar {
   hasta_fecha: string
   tasa: number
   ferias: FeriaPorPagar[]
-  totales: { ferias_con_deuda: number; deben: number; monto_usd: number; monto_bs: number }
+  totales: { ferias_con_deuda: number; deben: number; monto_usd: number; monto_bs: number; por_cobrar_bs: number }
 }
 
 export const previoPagoMasivoFeria = async (params: {
@@ -1125,6 +1131,7 @@ export const registrarPagoMasivoFeria = async (datos: {
   fecha_pago: string
   documento?: string | null
   monto_recibido_bs: number
+  por_cobrar?: boolean
   observaciones?: string | null
   esperado: { socios: number; monto_usd: number }
   aceptar_diferencia?: boolean
@@ -1147,7 +1154,7 @@ export const listarPagosMasivosFeria = async (
   params: FiltrosPagosMasivos = {}
 ): Promise<
   Respuesta<PagoMasivoResumen[]> & {
-    totales: { pagos: number; socios: number; calculado_bs: number; calculado_usd: number; recibido_bs: number }
+    totales: { pagos: number; socios: number; calculado_bs: number; calculado_usd: number; recibido_bs: number; por_cobrar_bs: number; por_cobrar_usd: number }
     meta: { total: number; page: number; totalPages: number }
   }
 > => (await apiClient.get('/colecta/masivo-feria', { params })).data
@@ -1159,6 +1166,11 @@ export const guardarReferenciaPagoMasivo = async (
   id: number,
   datos: { documento: string; fecha_pago?: string }
 ): Promise<Respuesta<PagoMasivoDetalle>> => (await apiClient.put(`/colecta/masivo-feria/${id}`, datos)).data
+
+export const cobrarPagoMasivoFeria = async (
+  id: number,
+  datos: { documento?: string | null; fecha_pago: string; monto_recibido_bs: number; aceptar_diferencia?: boolean }
+): Promise<Respuesta<PagoMasivoDetalle>> => (await apiClient.post(`/colecta/masivo-feria/${id}/cobrar`, datos)).data
 
 export const reversarPagoMasivoFeria = async (id: number, motivo: string): Promise<Respuesta<PagoMasivoDetalle>> =>
   (await apiClient.post(`/colecta/masivo-feria/${id}/reversar`, { motivo })).data

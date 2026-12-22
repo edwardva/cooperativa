@@ -1063,6 +1063,12 @@ model PagoMasivoFeria {
   motivo_reverso String?   @db.Text
   reversado_por  Int?
 
+  /// Registrado sin que la feria haya pagado todavía (21/12): los socios ya
+  /// quedan al día y el dinero queda por cobrar hasta que se marca cobrado
+  por_cobrar  Boolean   @default(false)
+  fecha_cobro DateTime?
+  cobrado_por Int?
+
   colectas Colecta[]
 
   @@index([ubicacion_id, ano, semana])

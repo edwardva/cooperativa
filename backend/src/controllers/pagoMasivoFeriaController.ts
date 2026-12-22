@@ -4,6 +4,7 @@
 // ============================================
 
 import type { Request, Response } from 'express';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { BadRequestError, ConflictError, NotFoundError } from '../middleware/errorHandler';
@@ -55,6 +56,8 @@ const registrarPagoMasivoSchema = periodoMasivoSchema.extend({
   /** Puede faltar: salud la avisa días después y se carga entonces (20/12) */
   documento: z.string().trim().max(50).optional().nullable(),
   monto_recibido_bs: z.number().nonnegative().max(100_000_000_000),
+  /** La feria aún no pagó: queda por cobrar (21/12) */
+  por_cobrar: z.boolean().optional(),
   observaciones: z.string().trim().max(1000).optional().nullable(),
   /** Lo que vio el cajero: si cambió mientras confirmaba, se le avisa */
   esperado: z.object({ socios: z.number().int(), monto_usd: z.number() }),
@@ -128,7 +131,10 @@ export const registrarPagoMasivoFeria = async (req: Request, res: Response): Pro
       resolverTasaSemanal(),
       obtenerTarifas(),
     ]);
-    const documento = d.documento || null;
+    const porCobrar = d.por_cobrar === true;
+    // Por cobrar: no se recibió nada y la referencia llega al cobrar
+    const documento = porCobrar ? null : d.documento || null;
+    const montoRecibido = porCobrar ? 0 : d.monto_recibido_bs;
     const concepto = conceptoPagoMasivo(ubicacion, hasta, documento);
 
     const resultado = await prisma.$transaction(
@@ -156,7 +162,7 @@ export const registrarPagoMasivoFeria = async (req: Request, res: Response): Pro
         }
 
         const esperadoBs = montoBsDePrevia(previa, tasa);
-        const diferencia = redondear(d.monto_recibido_bs - esperadoBs);
+        const diferencia = porCobrar ? 0 : redondear(montoRecibido - esperadoBs);
         if (Math.abs(diferencia) > 0.009 && !d.aceptar_diferencia) {
           throw new ConflictError(
             `El monto recibido (Bs ${d.monto_recibido_bs}) difiere del calculado (Bs ${esperadoBs}) en Bs ${diferencia}. ` +
@@ -171,7 +177,10 @@ export const registrarPagoMasivoFeria = async (req: Request, res: Response): Pro
             semana: hasta.semana,
             fecha_pago: fechaPago,
             documento,
-            monto_recibido_bs: d.monto_recibido_bs,
+            monto_recibido_bs: montoRecibido,
+            por_cobrar: porCobrar,
+            fecha_cobro: porCobrar ? null : new Date(),
+            cobrado_por: porCobrar ? null : req.user!.userId,
             monto_calculado_usd: esperadoUsd,
             monto_calculado_bs: esperadoBs,
             tasa_cambio: tasa,
@@ -211,7 +220,8 @@ export const registrarPagoMasivoFeria = async (req: Request, res: Response): Pro
             documento,
             socios,
             monto_usd: esperadoUsd,
-            monto_recibido_bs: d.monto_recibido_bs,
+            monto_recibido_bs: montoRecibido,
+            por_cobrar: porCobrar,
             diferencia_bs: diferencia,
           },
         });
@@ -275,6 +285,17 @@ export const obtenerPagoMasivoFeria = async (req: Request, res: Response): Promi
   }
 };
 
+/** La referencia también está en el cobro de cada socio */
+const ponerReferencia = async (tx: Prisma.TransactionClient, id: number, concepto: string, documento: string) => {
+  await tx.colecta.updateMany({ where: { pago_masivo_id: id }, data: { referencia: documento, observaciones: concepto } });
+  const colectas = (await tx.colecta.findMany({ where: { pago_masivo_id: id }, select: { id: true } })).map((c) => c.id);
+  await tx.detalleColecta.updateMany({ where: { colecta_id: { in: colectas } }, data: { concepto } });
+  await tx.movimientoSalud.updateMany({
+    where: { colecta_id: { in: colectas }, tipo_movimiento: 'pago' },
+    data: { concepto },
+  });
+};
+
 const referenciaSchema = z.object({
   documento: z.string().trim().min(1, 'Escriba la referencia').max(50),
   fecha_pago: z.string().optional(),
@@ -303,15 +324,7 @@ export const actualizarReferenciaPagoMasivo = async (req: Request, res: Response
 
       await tx.pagoMasivoFeria.update({ where: { id }, data: { documento, ...(fecha ? { fecha_pago: fecha } : {}) } });
 
-      // La referencia también está en el cobro de cada socio
-      const concepto = conceptoPagoMasivo(ubicacion, { ano: pago.ano, semana: pago.semana }, documento);
-      await tx.colecta.updateMany({ where: { pago_masivo_id: id }, data: { referencia: documento, observaciones: concepto } });
-      const colectas = (await tx.colecta.findMany({ where: { pago_masivo_id: id }, select: { id: true } })).map((c) => c.id);
-      await tx.detalleColecta.updateMany({ where: { colecta_id: { in: colectas } }, data: { concepto } });
-      await tx.movimientoSalud.updateMany({
-        where: { colecta_id: { in: colectas }, tipo_movimiento: 'pago' },
-        data: { concepto },
-      });
+      await ponerReferencia(tx, id, conceptoPagoMasivo(ubicacion, { ano: pago.ano, semana: pago.semana }, documento), documento);
 
       await registrarAuditoria(tx, {
         req,
@@ -325,6 +338,79 @@ export const actualizarReferenciaPagoMasivo = async (req: Request, res: Response
     res.json({ success: true, data: await detallePagoMasivo(id) });
   } catch (error) {
     responderError(res, error, 'Error al guardar la referencia');
+  }
+};
+
+const cobroSchema = z.object({
+  documento: z.string().trim().max(50).optional().nullable(),
+  fecha_pago: z.string().min(1, 'Indique la fecha en que pagaron'),
+  monto_recibido_bs: z.number().positive('Indique el monto recibido').max(100_000_000_000),
+  aceptar_diferencia: z.boolean().optional(),
+});
+
+/**
+ * POST /api/colecta/masivo-feria/:id/cobrar — salud pagó lo que quedó por
+ * cobrar (21/12). Los socios ya estaban al día: sólo cambia el estado del
+ * dinero, la referencia y el monto que llegó.
+ */
+export const cobrarPagoMasivoFeria = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = idDeRuta(req);
+    const v = cobroSchema.safeParse(req.body);
+    if (!v.success) throw new BadRequestError(v.error.errors[0]?.message ?? 'Datos inválidos');
+    const d = v.data;
+    const fecha = fechaDia(d.fecha_pago, 'La fecha del pago');
+    if (fecha > hoyDia()) throw new BadRequestError('La fecha del pago no puede ser posterior a hoy');
+    const documento = d.documento || null;
+
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM pagos_masivos_feria WHERE id = ${id} FOR UPDATE`;
+      const pago = await tx.pagoMasivoFeria.findUnique({ where: { id } });
+      if (!pago) throw new NotFoundError('Pago masivo no encontrado');
+      if (!pago.por_cobrar) throw new ConflictError('Este pago masivo ya está cobrado');
+      const vigente = await tx.colecta.aggregate({
+        where: { pago_masivo_id: id, reversada: false },
+        _count: { _all: true },
+        _sum: { monto_total_bs: true },
+      });
+      if (vigente._count._all === 0) throw new ConflictError('El pago masivo está reversado');
+      // Si se reversó algún socio, se cobra sólo lo que sigue vigente
+      const esperado = Number(vigente._sum.monto_total_bs ?? 0);
+      const diferencia = redondear(d.monto_recibido_bs - esperado);
+      if (Math.abs(diferencia) > 0.009 && !d.aceptar_diferencia) {
+        throw new ConflictError(
+          `El monto recibido (Bs ${d.monto_recibido_bs}) difiere del pendiente (Bs ${esperado}) en Bs ${diferencia}. ` +
+            'Confirme la diferencia para registrarlo.'
+        );
+      }
+
+      await tx.pagoMasivoFeria.update({
+        where: { id },
+        data: {
+          por_cobrar: false,
+          fecha_cobro: new Date(),
+          cobrado_por: req.user!.userId,
+          fecha_pago: fecha,
+          monto_recibido_bs: d.monto_recibido_bs,
+          ...(documento ? { documento } : {}),
+        },
+      });
+      if (documento) {
+        const ubicacion = await tx.ubicacion.findUniqueOrThrow({ where: { id: pago.ubicacion_id } });
+        await ponerReferencia(tx, id, conceptoPagoMasivo(ubicacion, { ano: pago.ano, semana: pago.semana }, documento), documento);
+      }
+      await registrarAuditoria(tx, {
+        req,
+        accion: 'COBRO_PAGO_MASIVO',
+        modulo: 'colecta',
+        registro_id: id,
+        antes: { por_cobrar: true, documento: pago.documento },
+        despues: { por_cobrar: false, documento: documento ?? pago.documento, fecha_pago: textoDia(fecha), monto_recibido_bs: d.monto_recibido_bs, diferencia_bs: diferencia },
+      });
+    });
+    res.json({ success: true, data: await detallePagoMasivo(id) });
+  } catch (error) {
+    responderError(res, error, 'Error al registrar el cobro');
   }
 };
 
