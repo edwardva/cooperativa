@@ -57,6 +57,7 @@ import SaludFeriaPage from '../../pages/SaludFeriaPage'
 import PersonaFichaPage from '../../pages/PersonaFichaPage'
 import AuditoriaPage from '../../pages/AuditoriaPage'
 import ConsultaServiciosPage from '../../pages/ConsultaServiciosPage'
+import InventarioPage from '../../pages/InventarioPage'
 
 export const MAX_PESTANAS = 8
 
@@ -80,6 +81,7 @@ const PANTALLAS: Pantalla[] = [
   { patron: '/cajero-digital', titulo: 'Cajero Digital', Componente: CajeroDigitalPage },
   { patron: '/funeraria', titulo: 'Funeraria', Componente: FunerariaPage },
   { patron: '/salud/pago-feria', titulo: 'Salud por Feria', Componente: SaludFeriaPage },
+  { patron: '/inventario', titulo: 'Inventario', Componente: InventarioPage },
   { patron: '/salud', titulo: 'Salud', Componente: SaludPage },
   { patron: '/consulta', titulo: 'Consulta', Componente: ConsultaServiciosPage },
   { patron: '/asambleas', titulo: 'Asambleas', Componente: AsambleasPage },

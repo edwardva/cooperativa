@@ -28,7 +28,8 @@ import {
   ScrollText,
   Gavel,
   HandCoins,
-  Search
+  Search,
+  Package
 } from 'lucide-react'
 import logo from '@/logoR.png'
 
@@ -58,6 +59,8 @@ const navigationItems: NavItem[] = [
   // Sólo lectura, para las oficinas: titular, beneficiarios y semana pagada
   { name: 'Consulta', path: '/consulta', icon: Search, modulo: 'consulta_servicios' },
   { name: 'Salud por Feria', path: '/salud/pago-feria', icon: HeartPulse, modulo: 'salud_feria' },
+  // Artículos comprados a proveedores y entregados a socios (22/12)
+  { name: 'Inventario', path: '/inventario', icon: Package, modulo: 'inventario' },
   { name: 'Asambleas', path: '/asambleas', icon: CalendarCheck, modulo: 'asambleas' },
   // Multas por inasistencia a asamblea: se cobran aparte de la colecta
   { name: 'Multas', path: '/multas', icon: Gavel, modulo: 'multas' },

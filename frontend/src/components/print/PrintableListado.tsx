@@ -46,6 +46,8 @@ interface PrintableListadoProps {
   resumenes?: ResumenImpresion[];
   /** Renglón de totales al pie de la tabla, una celda por columna */
   totales?: string[];
+  /** La etiqueta del renglón de totales (p. ej. "Total:") va pegada a la derecha, junto a los montos */
+  etiquetaTotalDerecha?: boolean;
   /** Columnas con nombres de socios/beneficiarios: sus celdas se imprimen en MAYUSCULAS. */
   columnasMayusculas?: string[];
   nota?: string;
@@ -68,6 +70,7 @@ export const PrintableListado = ({
   filas,
   resumenes = [],
   totales,
+  etiquetaTotalDerecha = false,
   columnasMayusculas = [],
   nota,
   children,
@@ -394,7 +397,7 @@ export const PrintableListado = ({
               {totales && filas.length > 0 && parteActual === partes - 1 && (
                 <tr className="cooperativa-print-totales">
                   {totales.map((celda, i) => (
-                    <td key={i} className={esMonto(celda) ? 'monto' : undefined}>
+                    <td key={i} className={esMonto(celda) || (etiquetaTotalDerecha && celda.endsWith(':')) ? 'monto' : undefined}>
                       {celda}
                     </td>
                   ))}

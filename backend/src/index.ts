@@ -31,6 +31,7 @@ import usuariosRouter from './routes/usuarios';
 import asambleasRouter from './routes/asambleas';
 import multasRouter from './routes/multas';
 import fondoRouter from './routes/fondo';
+import inventarioRouter from './routes/inventario';
 import colectaRouter from './routes/colecta';
 import prestamosRouter from './routes/prestamos';
 import cajeroDigitalRouter from './routes/cajeroDigital';
@@ -187,6 +188,7 @@ app.use('/api/consulta-servicios', consultaServiciosRouter);
 app.use('/api/asambleas', asambleasRouter);
 app.use('/api/multas', multasRouter);
 app.use('/api/fondo', fondoRouter);
+app.use('/api/inventario', inventarioRouter);
 app.use('/api/colecta', colectaRouter);
 app.use('/api/prestamos', prestamosRouter);
 // El cajero digital: lo del socio va sin autenticar y lo de la caja con su
