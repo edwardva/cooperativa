@@ -510,7 +510,7 @@ export const ColectaClasica = ({
                   <tr key={s.referencia_id} className="odd:bg-neutral-50/60">
                     <Td>
                       <EnlaceHistorial onClick={() => setHistorial({ servicio: 'funeraria', id: s.referencia_id })}>
-                        {s.numero_acuerdo ?? s.titulo}
+                        {s.numero_acuerdo ?? 'Sin número'}
                       </EnlaceHistorial>
                     </Td>
                     <Td>{s.pagado_hasta?.ano ?? ''}</Td>

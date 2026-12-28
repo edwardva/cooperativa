@@ -113,6 +113,18 @@ export interface GrupoSalud {
   total_personas: number;
 }
 
+/**
+ * Beneficiarios que se muestran en el acuerdo (27/12): quien fue retirado sale
+ * de la lista hasta que lo vuelvan a agregar; su retiro queda guardado. Si se
+ * retiró el acuerdo COMPLETO, se siguen viendo los que salieron con el titular.
+ */
+export const beneficiariosEnLista = (grupo: GrupoSalud): MiembroGrupoSalud[] =>
+  grupo.beneficiarios.filter(
+    (b) =>
+      b.estado_acuerdo !== 'retirado' ||
+      (grupo.estado === 'retirado' && b.fecha_retiro === (grupo.titular?.fecha_retiro ?? null))
+  );
+
 export interface EstadisticasSaludAPI {
   total_acuerdos: number;
   por_estado: {

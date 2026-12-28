@@ -80,6 +80,17 @@ const emptyBeneficiarioForm = (): BeneficiarioFormData => ({
   telefono: '',
 })
 
+/**
+ * El número del acuerdo ya es su código sociales (con "-T" si fue traspasado).
+ * Un código repetido en otro acuerdo no llega a ser el número: ahí se sigue
+ * mostrando aparte para poder corregirlo.
+ */
+const numeroEsCodigoSocial = (a: { numero_acuerdo: string | null; codigo_social?: string | null }): boolean => {
+  if (!a.codigo_social || !a.numero_acuerdo) return false
+  const sinT = (v: string) => v.replace(/-T\d*$/, '')
+  return sinT(a.numero_acuerdo) === sinT(a.codigo_social)
+}
+
 export default function FunerariaPage() {
   const { hasPermission } = usePermissions()
   const puedeEscribir = hasPermission('funeraria', 'create') || hasPermission('funeraria', 'update')
@@ -249,6 +260,9 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   const [socialesEnviando, setSocialesEnviando] = useState(false)
   const [socialesError, setSocialesError] = useState<string | null>(null)
 
+  // Con el código ya puesto, la ventana modifica el número del acuerdo
+  const socialesEsNumero = Boolean(socialesAcuerdo && numeroEsCodigoSocial(socialesAcuerdo))
+
   const cerrarSociales = () => {
     setSocialesAbierto(false)
     setSocialesAcuerdo(null)
@@ -285,10 +299,12 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
     try {
       const respuesta = await funerariaService.actualizarCodigoSocialAcuerdo(socialesAcuerdo.id, socialesCodigo.trim())
       if (!respuesta.success) throw new Error('No fue posible guardar el código sociales')
-      // Si el detalle de este acuerdo está abierto, se refleja al instante
+      // El código es el número del acuerdo: se refleja al instante en el
+      // detalle, si está abierto, y en la lista
       const guardado = respuesta.data
-      setAcuerdoDetalle((prev) => (prev && prev.id === guardado.id ? { ...prev, codigo_social: guardado.codigo_social } : prev))
+      setAcuerdoDetalle((prev) => (prev && prev.id === guardado.id ? { ...prev, codigo_social: guardado.codigo_social, numero_acuerdo: guardado.numero_acuerdo } : prev))
       cerrarSociales()
+      await cargarAcuerdos()
     } catch (err) {
       setSocialesError(getErrorMessage(err))
     } finally {
@@ -324,6 +340,14 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
     setEditModalAbierto(true)
   }
 
+  const editNumeroEsCodigo = Boolean(acuerdoEditando?.codigo_social || editCodigoSocial.trim())
+  const editCodigoCambio = editCodigoSocial.trim() !== (acuerdoEditando?.codigo_social || '')
+  // Un acuerdo traspasado lleva el código con "-T" (el servidor hace lo mismo)
+  const conT = /-T\d*$/
+  const editNumeroConCodigo =
+    editCodigoSocial.trim() && conT.test(acuerdoEditando?.numero_acuerdo || '') && !conT.test(editCodigoSocial.trim())
+      ? `${editCodigoSocial.trim()}-T`
+      : editCodigoSocial.trim()
   const editFormularioValido = editFechaInicio.trim() !== ''
 
   const confirmarEdicion = async () => {
@@ -337,8 +361,9 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
 
     try {
       const respuesta = await funerariaService.actualizarAcuerdo(acuerdoEditando.id, {
-        // Vacío = se deja el número que tenía
-        ...(editNumeroAcuerdo.trim() ? { numero_acuerdo: editNumeroAcuerdo.trim() } : {}),
+        // Vacío = se deja el número que tenía. Con código sociales el número es
+        // el código, y lo cambia el servidor al guardarlo.
+        ...(editNumeroAcuerdo.trim() && !editNumeroEsCodigo ? { numero_acuerdo: editNumeroAcuerdo.trim() } : {}),
         fecha_inicio: new Date(editFechaInicio).toISOString(),
       })
 
@@ -1065,11 +1090,12 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
 
       setWizardSocio(socio)
       // Número propuesto: expediente-0 para el primer acuerdo, -1, -2... para los
-      // siguientes (el primero libre). Se puede modificar.
+      // siguientes, según cuántos tiene (también los que ya llevan código
+      // sociales como número). Se puede modificar.
       const acuerdos = await funerariaService.obtenerAcuerdosPorSocio(socio.id).catch(() => null)
       const existentes = acuerdos?.data ?? []
       const usados = new Set(existentes.map((a) => a.numero_acuerdo))
-      let sufijo = 0
+      let sufijo = existentes.length
       while (usados.has(`${socio.codigo_socio}-${sufijo}`)) sufijo++
       setWizardAcuerdosSocio(existentes)
       setWizardNumeroAcuerdo(`${socio.codigo_socio}-${sufijo}`)
@@ -2184,8 +2210,7 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
       <Modal
         open={drawerAbierto}
         onClose={() => setDrawerAbierto(false)}
-        title="Detalle del acuerdo"
-        description={acuerdoDetalle ? `Acuerdo ${acuerdoDetalle.numero_acuerdo || 'sin número'}` : undefined}
+        title="Acuerdo de funeraria"
         size="xl"
         footer={
           // Igual que el detalle de Salud: acciones a la izquierda, Cerrar a la derecha
@@ -2278,7 +2303,18 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
                 <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <dt className="text-xs uppercase tracking-wider text-neutral-500">Número de acuerdo</dt>
-                    <dd className="mt-1 font-mono text-sm text-neutral-700">{acuerdoDetalle.numero_acuerdo || '—'}</dd>
+                    <dd className="mt-1 flex items-center gap-2 font-mono text-sm text-neutral-700">
+                      {acuerdoDetalle.numero_acuerdo || '—'}
+                      {puedeEscribir && numeroEsCodigoSocial(acuerdoDetalle) && (
+                        <button
+                          onClick={() => void abrirSociales(acuerdoDetalle)}
+                          className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50"
+                          title="Modificar el número de acuerdo"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </dd>
                   </div>
                   <div>
                     <dt className="text-xs uppercase tracking-wider text-neutral-500">Fecha de inicio</dt>
@@ -2293,22 +2329,25 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
                     <dt className="text-xs uppercase tracking-wider text-neutral-500">Semanas sin pago</dt>
                     <dd className="mt-1 text-sm text-neutral-700">{acuerdoDetalle.semanas_sin_pago}</dd>
                   </div>
-                  {/* Es de este acuerdo: se agrega o corrige con "Sociales" */}
-                  <div>
-                    <dt className="text-xs uppercase tracking-wider text-neutral-500">Código sociales</dt>
-                    <dd className="mt-1 flex items-center gap-2 font-mono text-sm text-neutral-700">
-                      {acuerdoDetalle.codigo_social || 'Sin código'}
-                      {puedeEscribir && (
-                        <button
-                          onClick={() => void abrirSociales(acuerdoDetalle)}
-                          className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50"
-                          title="Agregar o corregir el código sociales"
-                        >
-                          <Edit2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </dd>
-                  </div>
+                  {/* Solo mientras el número no sea el código: al guardarlo pasa a ser el
+                      número del acuerdo y se corrige desde ahí arriba (27/12) */}
+                  {!numeroEsCodigoSocial(acuerdoDetalle) && (
+                    <div>
+                      <dt className="text-xs uppercase tracking-wider text-neutral-500">Código sociales</dt>
+                      <dd className="mt-1 flex items-center gap-2 font-mono text-sm text-neutral-700">
+                        {acuerdoDetalle.codigo_social || 'Sin código'}
+                        {puedeEscribir && (
+                          <button
+                            onClick={() => void abrirSociales(acuerdoDetalle)}
+                            className="rounded p-0.5 text-indigo-600 hover:bg-indigo-50"
+                            title="Agregar o corregir el código sociales"
+                          >
+                            <Edit2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </dd>
+                    </div>
+                  )}
                   {acuerdoDetalle.estado === 'retirado' && (
                     <>
                       <div>
@@ -2462,11 +2501,13 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
       <Modal
         open={socialesAbierto}
         onClose={cerrarSociales}
-        title="Sociales"
+        title={socialesEsNumero ? 'Número de acuerdo' : 'Sociales'}
         description={
-          socialesAcuerdo
-            ? `Código de programas sociales del acuerdo ${socialesAcuerdo.numero_acuerdo || 'sin número'}`
-            : 'Código de programas sociales del acuerdo'
+          socialesEsNumero
+            ? 'Modifica el número de este acuerdo de funeraria'
+            : socialesAcuerdo
+              ? `Código de programas sociales del acuerdo ${socialesAcuerdo.numero_acuerdo || 'sin número'}`
+              : 'Código de programas sociales del acuerdo'
         }
         size="sm"
       >
@@ -2503,11 +2544,16 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
             </div>
 
             <Input
-              label="Cod. Sociales"
+              label={socialesEsNumero ? 'Nuevo número de acuerdo' : 'Cod. Sociales'}
               value={socialesCodigo}
               onChange={(e) => setSocialesCodigo(valorEnMayusculas(e))}
-              placeholder="Ingresa el código de programas sociales"
-              helperText="Queda registrado solo en este acuerdo. Déjalo vacío para quitarlo."
+              placeholder={socialesEsNumero ? 'Ingresa el número de acuerdo' : 'Ingresa el código de programas sociales'}
+              maxLength={20}
+              helperText={
+                socialesEsNumero
+                  ? 'Déjalo vacío para volver al número de expediente con su correlativo.'
+                  : 'Pasa a ser el número de este acuerdo. Déjalo vacío para quitarlo.'
+              }
               data-enter-propio onKeyDown={(e) => e.key === 'Enter' && void guardarCodigoSocial()}
               autoFocus
             />
@@ -2576,8 +2622,16 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
 
           <Input
             label="N° de acuerdo"
-            value={editNumeroAcuerdo}
+            value={editNumeroEsCodigo && editCodigoCambio ? editNumeroConCodigo : editNumeroAcuerdo}
             onChange={(e) => setEditNumeroAcuerdo(valorEnMayusculas(e))}
+            disabled={editNumeroEsCodigo}
+            helperText={
+              !editNumeroEsCodigo
+                ? undefined
+                : editCodigoSocial.trim()
+                  ? 'Es el código sociales de este acuerdo.'
+                  : 'Al quitar el código vuelve a ser el expediente con su correlativo.'
+            }
             placeholder={acuerdoEditando?.socio?.codigo_socio ? `${acuerdoEditando.socio.codigo_socio}-0` : undefined}
           />
           <Input
@@ -2592,7 +2646,7 @@ const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
             value={editCodigoSocial}
             onChange={(e) => setEditCodigoSocial(valorEnMayusculas(e))}
             placeholder="Código de programas sociales de este acuerdo"
-            maxLength={30}
+            maxLength={20}
           />
         </div>
       </Modal>

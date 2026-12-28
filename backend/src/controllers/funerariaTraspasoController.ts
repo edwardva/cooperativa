@@ -44,6 +44,7 @@ import {
   textoMotivo,
   vistaPreviaTraspasoSchema,
 } from '../utils/traspasoAcuerdo';
+import { codigoSinTraspaso } from '../utils/numeroFuneraria';
 
 type Cliente = Prisma.TransactionClient;
 
@@ -65,12 +66,16 @@ async function planificar(cliente: Cliente, acuerdoId: number, expediente: strin
   const otrosAcuerdos = await cliente.acuerdoFuneraria.count({
     where: { beneficiario: { socio_id: nuevo.id }, estado: { in: ['activo', 'suspendido'] } },
   });
-  const numeroFinal =
-    acuerdo.numero_acuerdo === null && otrosAcuerdos === 0
+  const numeroOcupado = async (n: string) =>
+    Boolean(await cliente.acuerdoFuneraria.findUnique({ where: { numero_acuerdo: n }, select: { id: true } }));
+  // Con código sociales el número es SIEMPRE el código con "-T" (27/12), y un
+  // segundo traspaso lo conserva. Sin código, "-T" solo si el nuevo titular ya
+  // tiene otros acuerdos.
+  const numeroFinal = acuerdo.codigo_social
+    ? await numeroTraspasado(codigoSinTraspaso(acuerdo.codigo_social), true, async (n) => n !== acuerdo.numero_acuerdo && numeroOcupado(n))
+    : acuerdo.numero_acuerdo === null && otrosAcuerdos === 0
       ? null
-      : await numeroTraspasado(acuerdo.numero_acuerdo ?? anterior.codigo_socio, otrosAcuerdos > 0, async (n) =>
-          Boolean(await cliente.acuerdoFuneraria.findUnique({ where: { numero_acuerdo: n }, select: { id: true } }))
-        );
+      : await numeroTraspasado(acuerdo.numero_acuerdo ?? anterior.codigo_socio, otrosAcuerdos > 0, numeroOcupado);
 
   // Beneficiarios vigentes del acuerdo (fallecidos incluidos: son historial del acuerdo)
   const miembros = (

@@ -572,7 +572,7 @@ const handleSort = (field: string) => {
     }
   }
 
-  const gruposBeneficiariosVisibles = grupoActual?.beneficiarios || []
+  const gruposBeneficiariosVisibles = grupoActual ? saludService.beneficiariosEnLista(grupoActual) : []
 
   // Máximo 8 beneficiarios por acuerdo, igual que en Funeraria (02/12): 9
   // personas con el titular. Quien falleció o fue retirado libera su cupo. El
@@ -742,7 +742,7 @@ const handleSort = (field: string) => {
     const nombreCompleto = `${retirarBenef.nombre} ${retirarBenef.apellido}`
     const confirmado = window.confirm(
       `¿Retirar a ${nombreCompleto} (C.I. ${retirarBenef.cedula}) de este acuerdo de salud?\n\n` +
-        'Dejará de estar en el acuerdo. Si también está en Funeraria, allá no cambia nada.'
+        'Saldrá de la lista de beneficiarios; para que vuelva hay que agregarlo de nuevo. Si también está en Funeraria, allá no cambia nada.'
     )
     if (!confirmado) return
     const reconfirmado = window.confirm(
@@ -840,7 +840,7 @@ const handleSort = (field: string) => {
   const eliminarCompletoAccion = async () => {
     if (!eliminarGrupoData?.numero_acuerdo) return
     const confirmado = window.confirm(
-      `¿Eliminar por completo el acuerdo ${eliminarGrupoData.numero_acuerdo}? Esto elimina a las ${eliminarGrupoData.total_personas} persona(s) del acuerdo. Solo se permite si no tienen pagos registrados.`
+      `¿Eliminar por completo el acuerdo ${eliminarGrupoData.numero_acuerdo}? Esto elimina al titular y a todos los beneficiarios del acuerdo, incluido el historial de los que fueron retirados. Solo se permite si no tienen pagos registrados.`
     )
     if (!confirmado) return
 
@@ -1352,7 +1352,7 @@ const handleSort = (field: string) => {
       direccion: grupo.socio?.direccion || undefined,
       telefono: grupo.socio?.telefono || undefined,
     },
-    beneficiarios: grupo.beneficiarios.map((b) => ({
+    beneficiarios: saludService.beneficiariosEnLista(grupo).map((b) => ({
       id: b.beneficiario_id,
       nombre: `${b.nombre} ${b.apellido}`,
       cedula: b.cedula,
@@ -1380,7 +1380,7 @@ const handleSort = (field: string) => {
       direccion: grupo.socio?.direccion,
       telefono: grupo.socio?.telefono,
     },
-    beneficiarios: grupo.beneficiarios.map((b, index) => ({
+    beneficiarios: saludService.beneficiariosEnLista(grupo).map((b, index) => ({
       numero: index + 1,
       nombre: `${b.nombre} ${b.apellido}`,
       cedula: b.cedula,
@@ -2121,65 +2121,156 @@ const handleSort = (field: string) => {
       {/* ============================================ */}
       {/* MODAL: GRUPO (Ver / Modificar) */}
       {/* ============================================ */}
-      <Modal open={grupoModalAbierto} onClose={() => setGrupoModalAbierto(false)} title="Acuerdo de Salud" size="xl">
+      <Modal
+        open={grupoModalAbierto}
+        onClose={() => setGrupoModalAbierto(false)}
+        title="Acuerdo de salud"
+        size="xl"
+        footer={
+          // Igual que el detalle de Funeraria: acciones a la izquierda, Cerrar a la derecha
+          <div className="flex w-full flex-wrap gap-3">
+            {grupoActual && !grupoCargando && (
+              <>
+                {puedeEscribir && grupoActual.estado === 'suspendido' && grupoActual.titular && (
+                  <Button
+                    onClick={() =>
+                      abrirCambiarEstado(
+                        { id: grupoActual.titular!.acuerdo_id, numero_acuerdo: grupoActual.numero_acuerdo, socio: grupoActual.socio },
+                        'activo'
+                      )
+                    }
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Activar
+                  </Button>
+                )}
+                <Button variant="outline" onClick={() => void imprimirFichaGrupo()} isLoading={imprimiendoFicha}>
+                  <Printer className="h-4 w-4" />
+                  Imprimir Ficha
+                </Button>
+                {puedeEscribir && grupoActual.estado !== 'retirado' && grupoActual.numero_acuerdo && grupoActual.socio && (
+                  <>
+                    {/* Trae beneficiarios de un acuerdo de funeraria del titular a ESTE acuerdo */}
+                    <Button variant="outline" onClick={() => setImportarDesdeFunerariaAbierto(true)} title="Traer beneficiarios desde Funeraria">
+                      <Download className="h-4 w-4" />
+                      Importar
+                    </Button>
+                    {/* Lleva la información de este acuerdo a Funeraria */}
+                    <Button
+                      variant="outline"
+                      onClick={() => void abrirTraspasoModal(grupoActual.numero_acuerdo || undefined)}
+                      disabled={grupoActual.estado === 'suspendido'}
+                      title={
+                        grupoActual.estado === 'suspendido'
+                          ? 'No se puede exportar a Funeraria un acuerdo suspendido: reactívelo primero.'
+                          : 'Copiar este acuerdo a Funeraria'
+                      }
+                    >
+                      <Upload className="h-4 w-4" />
+                      Exportar
+                    </Button>
+                  </>
+                )}
+              </>
+            )}
+            <div className="flex-1" />
+            <Button variant="secondary" onClick={() => setGrupoModalAbierto(false)}>
+              Cerrar
+            </Button>
+          </div>
+        }
+      >
         {grupoCargando ? (
           <div className="flex justify-center items-center gap-2 text-neutral-500 py-12">
             <Loader2 className="w-5 h-5 animate-spin" />
             <span>Cargando acuerdo...</span>
           </div>
         ) : grupoActual ? (
-          <div className="space-y-6">
-            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 rounded-lg border border-neutral-200 bg-neutral-50 p-4">
-              <div>
-                <dt className="text-xs font-medium uppercase text-neutral-500">Titular</dt>
-                <dd className="flex items-center gap-2 text-sm font-semibold text-neutral-900">
-                  {grupoActual.socio?.nombre_completo || '—'}
-                  {/* Modificar del titular: N° de acuerdo y fecha de inicio */}
-                  {puedeEscribir && grupoActual.estado !== 'retirado' && (
-                    <button
-                      title="Modificar (N° de acuerdo y fecha de inicio)"
-                      onClick={abrirEditarFechaInicio}
-                      className="inline-flex items-center gap-1 rounded-md border border-primary-200 px-2 py-0.5 text-xs font-medium text-primary-700 hover:bg-primary-50"
-                    >
-                      <Edit2 className="h-3.5 w-3.5" />
-                      Modificar
-                    </button>
+          <div className="space-y-5">
+            {/* Misma distribución que el detalle de Funeraria (27/12) */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-lg font-semibold text-neutral-900">{grupoActual.socio?.nombre_completo || '—'}</h3>
+                {/* Modificar del titular: N° de acuerdo y fecha de inicio */}
+                {puedeEscribir && grupoActual.estado !== 'retirado' && (
+                  <button
+                    title="Modificar (N° de acuerdo y fecha de inicio)"
+                    onClick={abrirEditarFechaInicio}
+                    className="inline-flex items-center gap-1 rounded-md border border-primary-200 px-2 py-0.5 text-xs font-medium text-primary-700 hover:bg-primary-50"
+                  >
+                    <Edit2 className="h-3.5 w-3.5" />
+                    Modificar
+                  </button>
+                )}
+              </div>
+              {grupoActual.estado && badgeEstado(grupoActual.estado)}
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className="space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-4">
+                <p className="text-sm font-semibold text-neutral-800">Datos del socio</p>
+                <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <dt className="text-xs uppercase tracking-wider text-neutral-500">Expediente</dt>
+                    <dd className="mt-1 text-sm font-mono font-semibold text-neutral-900">{grupoActual.socio?.codigo_socio}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs uppercase tracking-wider text-neutral-500">Cédula</dt>
+                    <dd className="mt-1 text-sm font-semibold text-neutral-900">{grupoActual.socio?.cedula}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-xs uppercase tracking-wider text-neutral-500">Dirección</dt>
+                    <dd className="mt-1 text-sm text-neutral-700">{grupoActual.socio?.direccion || 'Sin dato'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs uppercase tracking-wider text-neutral-500">Teléfono</dt>
+                    <dd className="mt-1 text-sm text-neutral-700">{grupoActual.socio?.telefono || 'Sin dato'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs uppercase tracking-wider text-neutral-500">Correo</dt>
+                    <dd className="mt-1 text-sm text-neutral-700">{grupoActual.socio?.email || 'Sin dato'}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-4">
+                <p className="text-sm font-semibold text-neutral-800">Datos del acuerdo</p>
+                <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <dt className="text-xs uppercase tracking-wider text-neutral-500">Número de acuerdo</dt>
+                    <dd className="mt-1 text-sm font-mono text-neutral-700">{grupoActual.numero_acuerdo || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs uppercase tracking-wider text-neutral-500">Fecha de inicio</dt>
+                    <dd className="mt-1 text-sm text-neutral-700">{formatearFecha(grupoActual.fecha_inicio) || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs uppercase tracking-wider text-neutral-500">Semanas sin pago</dt>
+                    <dd className="mt-1 text-sm text-neutral-700">{grupoActual.semanas_sin_pago}</dd>
+                  </div>
+                  {grupoActual.estado === 'retirado' && (
+                    <>
+                      <div>
+                        <dt className="text-xs uppercase tracking-wider text-neutral-500">Fecha de retiro</dt>
+                        <dd className="mt-1 text-sm text-neutral-700">{formatearFecha(grupoActual.titular?.fecha_retiro) || '—'}</dd>
+                      </div>
+                      {grupoActual.titular?.motivo_retiro && (
+                        <div className="sm:col-span-2">
+                          <dt className="text-xs uppercase tracking-wider text-neutral-500">Motivo</dt>
+                          <dd className="mt-1 text-sm text-neutral-700">{grupoActual.titular.motivo_retiro}</dd>
+                        </div>
+                      )}
+                    </>
                   )}
-                </dd>
+                </dl>
               </div>
-              <div>
-                <dt className="text-xs font-medium uppercase text-neutral-500">Expediente / Cédula</dt>
-                <dd className="text-sm text-neutral-900">{grupoActual.socio?.codigo_socio} • {grupoActual.socio?.cedula}</dd>
-              </div>
-              <div>
-                <dt className="text-xs font-medium uppercase text-neutral-500">Número de Acuerdo</dt>
-                <dd className="text-sm font-mono font-semibold text-primary-700">{grupoActual.numero_acuerdo}</dd>
-              </div>
-              <div>
-                <dt className="text-xs font-medium uppercase text-neutral-500">Estado del Acuerdo</dt>
-                <dd>{grupoActual.estado && badgeEstado(grupoActual.estado)}</dd>
-              </div>
-              <div>
-                <dt className="text-xs font-medium uppercase text-neutral-500">Semanas Sin Pago</dt>
-                <dd className="text-sm text-neutral-900">{grupoActual.semanas_sin_pago}</dd>
-              </div>
-              <div>
-                <dt className="text-xs font-medium uppercase text-neutral-500">Fecha de Inicio</dt>
-                <dd className="text-sm text-neutral-900">{formatearFecha(grupoActual.fecha_inicio) || '—'}</dd>
-              </div>
-              {grupoActual.estado === 'retirado' && (
-                <div>
-                  <dt className="text-xs font-medium uppercase text-neutral-500">Fecha de Retiro</dt>
-                  <dd className="text-sm text-neutral-900">{formatearFecha(grupoActual.titular?.fecha_retiro) || '—'}</dd>
-                </div>
-              )}
-            </dl>
+            </div>
 
             <div>
               <div className="flex items-center justify-between mb-3">
                 <div>
                   <h4 className="text-sm font-semibold text-neutral-900">
-                    Beneficiarios ({gruposBeneficiariosVisibles.filter((b) => b.estado_acuerdo !== 'retirado').length})
+                    Beneficiarios de este acuerdo ({gruposBeneficiariosVisibles.length})
                   </h4>
                   <p className="text-xs text-neutral-500">
                     {beneficiariosActivosSalud}/{MAX_BENEFICIARIOS_SALUD} beneficiarios (+1 titular = máx. {MAX_BENEFICIARIOS_SALUD + 1} personas)
@@ -2187,7 +2278,7 @@ const handleSort = (field: string) => {
                 </div>
                 {puedeEscribir && grupoActual.estado !== 'retirado' && (
                   <Button
-                    size="sm"
+                    variant="outline" size="sm"
                     onClick={abrirNuevoBeneficiarioGrupo}
                     disabled={limiteBeneficiariosSalud}
                     title={
@@ -2208,17 +2299,17 @@ const handleSort = (field: string) => {
                 </div>
               )}
 
-                <div className="overflow-x-auto rounded-lg border border-neutral-200">
+                <div className="overflow-x-auto rounded-xl border border-neutral-200">
                   <table className="min-w-full divide-y divide-neutral-200 text-sm">
                     <thead className="bg-neutral-50">
                       <tr>
-                        <th className="px-3 py-2 text-left font-medium text-neutral-500">Cédula</th>
-                        <th className="px-3 py-2 text-left font-medium text-neutral-500">Nombre</th>
-                        <th className="px-3 py-2 text-left font-medium text-neutral-500">Fecha de Ingreso</th>
-                        <th className="px-3 py-2 text-left font-medium text-neutral-500">Parentesco</th>
-                        <th className="px-3 py-2 text-left font-medium text-neutral-500">Fecha de Nacimiento</th>
-                        <th className="px-3 py-2 text-left font-medium text-neutral-500">Edad</th>
-                        <th className="px-3 py-2 text-center font-medium text-neutral-500">Estado</th>
+                        <th className="px-3 py-2 text-left text-xs font-medium text-neutral-500 uppercase tracking-wider">Cédula</th>
+                        <th className="px-3 py-2 text-left text-xs font-medium text-neutral-500 uppercase tracking-wider">Nombre completo</th>
+                        <th className="px-3 py-2 text-left text-xs font-medium text-neutral-500 uppercase tracking-wider">Fecha Ingreso</th>
+                        <th className="px-3 py-2 text-left text-xs font-medium text-neutral-500 uppercase tracking-wider">Parentesco</th>
+                        <th className="px-3 py-2 text-left text-xs font-medium text-neutral-500 uppercase tracking-wider">Fecha Nacimiento</th>
+                        <th className="px-3 py-2 text-left text-xs font-medium text-neutral-500 uppercase tracking-wider">Edad</th>
+                        <th className="px-3 py-2 text-center text-xs font-medium text-neutral-500 uppercase tracking-wider">Estado</th>
                         {puedeEscribir && <th className="px-3 py-2" />}
                       </tr>
                     </thead>
@@ -2298,53 +2389,6 @@ const handleSort = (field: string) => {
                     </tbody>
                   </table>
                 </div>
-            </div>
-
-            <div className="flex flex-wrap gap-3 border-t border-neutral-200 pt-4">
-              {puedeEscribir && grupoActual.estado === 'suspendido' && grupoActual.titular && (
-                <Button
-                  onClick={() =>
-                    abrirCambiarEstado(
-                      { id: grupoActual.titular!.acuerdo_id, numero_acuerdo: grupoActual.numero_acuerdo, socio: grupoActual.socio },
-                      'activo'
-                    )
-                  }
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  Activar
-                </Button>
-              )}
-              <Button variant="outline" onClick={() => void imprimirFichaGrupo()} isLoading={imprimiendoFicha}>
-                <Printer className="h-4 w-4" />
-                Imprimir Ficha
-              </Button>
-              {puedeEscribir && grupoActual.estado !== 'retirado' && grupoActual.numero_acuerdo && grupoActual.socio && (
-                <>
-                  {/* Trae beneficiarios de un acuerdo de funeraria del titular a ESTE acuerdo */}
-                  <Button variant="outline" onClick={() => setImportarDesdeFunerariaAbierto(true)} title="Traer beneficiarios desde Funeraria">
-                    <Download className="h-4 w-4" />
-                    Importar
-                  </Button>
-                  {/* Lleva la información de este acuerdo a Funeraria */}
-                  <Button
-                    variant="outline"
-                    onClick={() => void abrirTraspasoModal(grupoActual.numero_acuerdo || undefined)}
-                    disabled={grupoActual.estado === 'suspendido'}
-                    title={
-                      grupoActual.estado === 'suspendido'
-                        ? 'No se puede exportar a Funeraria un acuerdo suspendido: reactívelo primero.'
-                        : 'Copiar este acuerdo a Funeraria'
-                    }
-                  >
-                    <Upload className="h-4 w-4" />
-                    Exportar
-                  </Button>
-                </>
-              )}
-              <div className="flex-1" />
-              <Button variant="secondary" onClick={() => setGrupoModalAbierto(false)}>
-                Cerrar
-              </Button>
             </div>
           </div>
         ) : null}
@@ -2480,7 +2524,7 @@ const handleSort = (field: string) => {
             <div className="space-y-3">
               <ResumenSocioCard
                 nombre={eliminarGrupoData.socio?.nombre_completo || ''}
-                detalle={`${eliminarGrupoData.total_personas} persona(s) en este acuerdo`}
+                detalle={`${saludService.beneficiariosEnLista(eliminarGrupoData).length + (eliminarGrupoData.titular ? 1 : 0)} persona(s) en este acuerdo`}
               />
 
               <div className="space-y-1 max-h-56 overflow-y-auto">
@@ -2490,7 +2534,7 @@ const handleSort = (field: string) => {
                     <span className="font-medium">{eliminarGrupoData.titular.nombre} {eliminarGrupoData.titular.apellido}</span>
                   </div>
                 )}
-                {eliminarGrupoData.beneficiarios.map((b) => (
+                {saludService.beneficiariosEnLista(eliminarGrupoData).map((b) => (
                   <label
                     key={b.acuerdo_id}
                     className={`flex items-center gap-2 px-2 py-1.5 text-sm rounded ${b.tiene_pagos ? 'text-neutral-400' : 'hover:bg-neutral-50 cursor-pointer'}`}
@@ -2804,21 +2848,19 @@ const handleSort = (field: string) => {
                     </Button>
                   </div>
                   <div className="space-y-1 max-h-56 overflow-y-auto">
-                    {traspasoGrupo.beneficiarios.length === 0 && (
+                    {saludService.beneficiariosEnLista(traspasoGrupo).length === 0 && (
                       <p className="px-2 py-1.5 text-sm text-neutral-500">Este acuerdo de salud no tiene beneficiarios.</p>
                     )}
-                    {traspasoGrupo.beneficiarios.map((b) => {
+                    {saludService.beneficiariosEnLista(traspasoGrupo).map((b) => {
                       const seleccionable = seleccionableParaFuneraria(b)
                       const motivo =
                         b.estado_persona !== 'activo'
                           ? b.estado_persona
-                          : b.estado_acuerdo === 'retirado'
-                            ? 'retirado de este acuerdo'
-                            : b.cedula === traspasoGrupo.socio?.cedula
-                              ? 'es el titular'
-                              : b.expediente_propio
-                                ? `exp. ${b.expediente_propio}: se copia al expediente del titular`
-                                : ''
+                          : b.cedula === traspasoGrupo.socio?.cedula
+                            ? 'es el titular'
+                            : b.expediente_propio
+                              ? `exp. ${b.expediente_propio}: se copia al expediente del titular`
+                              : ''
                       return (
                         <label
                           key={b.beneficiario_id}

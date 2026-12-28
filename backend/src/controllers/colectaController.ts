@@ -382,10 +382,25 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
       if (filas.length) alternativas.push({ id: { in: filas.map((f) => f.socio_id) } });
     }
 
+    // El número de funeraria puede ser el código sociales (27/12), que no sigue
+    // el formato expediente-N. Si es solo dígitos se confundiría con una cédula
+    // o un expediente: esos mandan y el código se mira solo si no hay ninguno.
+    let porCodigoFuneraria = false;
+    if (!acuerdo && (!soloDigitos || (await prisma.socio.count({ where: { OR: alternativas } })) === 0)) {
+      const porCodigo = await prisma.acuerdoFuneraria.findUnique({
+        where: { numero_acuerdo: termino.toUpperCase() },
+        select: { beneficiario: { select: { socio_id: true } } },
+      });
+      if (porCodigo) {
+        porCodigoFuneraria = true;
+        alternativas.push({ id: porCodigo.beneficiario.socio_id });
+      }
+    }
+
     // Por nombre (RF-COL-02): cada palabra tiene que aparecer en el nombre o en
     // el apellido, así "maria perez" encuentra a "MARIA JOSE PEREZ DIAZ" sin
     // importar el orden. Mayúsculas da igual; los acentos no.
-    const palabras = soloDigitos ? [] : termino.split(/\s+/).filter((p) => p.length > 0);
+    const palabras = soloDigitos || porCodigoFuneraria ? [] : termino.split(/\s+/).filter((p) => p.length > 0);
     if (palabras.length > 0) {
       if (palabras.join('').length < MINIMO_LETRAS_NOMBRE) {
         throw new BadRequestError(`Escriba al menos ${MINIMO_LETRAS_NOMBRE} letras del nombre`);

@@ -590,6 +590,7 @@ model AcuerdoFuneraria {
   numero_contrato String?        @db.VarChar(20)
   // Código de programas sociales: es de ESTE acuerdo y solo se agrega o
   // corrige desde Funeraria ("Sociales"). Antes vivía en socios.codigo_social.
+  // Al guardarlo pasa a ser también numero_acuerdo (27/12).
   codigo_social   String?        @db.VarChar(30)
   estado          EstadoServicio @default(activo)
 

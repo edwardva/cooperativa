@@ -22,6 +22,7 @@ import { bloquearSocios } from '../utils/bloqueos';
 import { motivoNoHabilitado, RESPUESTA_NO_HABILITADO } from '../utils/socioHabilitado';
 import { cedulaParaGuardar, esCedulaDeMenor, esPedidoDeMenor } from '../utils/cedulaMenor';
 import { MAX_BENEFICIARIOS_SALUD, contarActivosEnAcuerdoSalud, mensajeLimiteSalud } from '../utils/miembrosSalud';
+import { sugerirNumeroFuneraria } from '../utils/numeroFuneraria';
 import { obtenerOCrearFichaTitular } from '../utils/fichaTitular';
 import { leerParametroNumerico } from '../services/tarifasService';
 import {
@@ -207,24 +208,6 @@ const edadA = (nacimiento: Date, fecha: Date): number => {
     (fecha.getUTCMonth() === nacimiento.getUTCMonth() && fecha.getUTCDate() < nacimiento.getUTCDate());
   return antesDelCumple ? edad - 1 : edad;
 };
-
-/**
- * Número para un acuerdo de funeraria nuevo del socio, con el formato que
- * propone la pantalla de Funeraria: "expediente-N", el siguiente N libre.
- */
-async function sugerirNumeroAcuerdoFuneraria(codigoSocio: string): Promise<string> {
-  const existentes = await prisma.acuerdoFuneraria.findMany({
-    where: { numero_acuerdo: { startsWith: `${codigoSocio}-` } },
-    select: { numero_acuerdo: true },
-  });
-  const usados = new Set(existentes.map((a) => a.numero_acuerdo));
-  const sufijos = existentes
-    .map((a) => Number(a.numero_acuerdo!.slice(codigoSocio.length + 1)))
-    .filter((n) => Number.isInteger(n) && n >= 0);
-  let n = sufijos.length > 0 ? Math.max(...sufijos) + 1 : 0;
-  while (usados.has(`${codigoSocio}-${n}`)) n++;
-  return `${codigoSocio}-${n}`;
-}
 
 /**
  * Número para un acuerdo de salud nuevo del socio, igual que en Funeraria
@@ -1905,10 +1888,11 @@ export const importarGrupoAFuneraria = async (req: Request, res: Response): Prom
       : data.acuerdo_nuevo!.numero_acuerdo;
 
     // El titular ya es el dueño del acuerdo de funeraria y quien no está activo
-    // (fallecido, retirado) no ocupa cupo: ninguno de los dos se copia.
+    // (fallecido, retirado) no ocupa cupo: ninguno de los dos se copia. Tampoco
+    // quien fue retirado de ESTE acuerdo, aunque su ficha siga activa (27/12).
     const nombre = (b: { nombre: string; apellido: string }) => `${b.nombre} ${b.apellido}`;
     const omitidas = filas.filter(
-      (f) => esFilaTitular(f) || f.beneficiario.estado !== 'activo' || f.beneficiario.cedula === socio.cedula
+      (f) => esFilaTitular(f) || f.estado === 'retirado' || f.beneficiario.estado !== 'activo' || f.beneficiario.cedula === socio.cedula
     );
     // Funeraria admite beneficiarios de hasta 75 años (02/12); en Salud no hay
     // límite de edad, así que quien lo pasa se queda solo en Salud
@@ -1980,7 +1964,7 @@ export const importarGrupoAFuneraria = async (req: Request, res: Response): Prom
     const sobrantes = aCopiar.slice(cupos);
 
     if (sobrantes.length > 0 && !data.acuerdo_adicional) {
-      let numeroSugerido = await sugerirNumeroAcuerdoFuneraria(socio.codigo_socio);
+      let numeroSugerido = await sugerirNumeroFuneraria(prisma, socio.codigo_socio);
       // El acuerdo nuevo todavía no existe: que la sugerencia no repita su número
       if (numeroSugerido === data.acuerdo_nuevo?.numero_acuerdo) {
         const n = Number(numeroSugerido.slice(socio.codigo_socio.length + 1));
@@ -2146,7 +2130,7 @@ export const obtenerNumeroSugeridoFuneraria = async (req: Request, res: Response
       res.status(404).json({ success: false, error: { code: 'SOCIO_NOT_FOUND', message: 'Socio no encontrado' } });
       return;
     }
-    res.json({ success: true, data: { numero_sugerido: await sugerirNumeroAcuerdoFuneraria(socio.codigo_socio) } });
+    res.json({ success: true, data: { numero_sugerido: await sugerirNumeroFuneraria(prisma, socio.codigo_socio) } });
   } catch (error) {
     logger.error('Error al sugerir número de acuerdo de funeraria:', error);
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Error al sugerir el número de acuerdo' } });

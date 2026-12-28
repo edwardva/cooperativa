@@ -60,9 +60,9 @@ export const ModalRevertirConNuevoAcuerdo = ({
         const vigentes = actual ? sociosService.acuerdosFunerariaVigentes(actual) : []
         const origenId = acuerdoOrigenId ?? vigentes[0]
         setAcuerdoOrigen(existentes.find((a) => a.id === origenId) ?? null)
-        // Mismo criterio que "Nuevo acuerdo": expediente-N con el primer N libre
+        // Mismo criterio que "Nuevo acuerdo": expediente-N, según los acuerdos que ya tiene
         const usados = new Set(existentes.map((a) => a.numero_acuerdo))
-        let sufijo = 0
+        let sufijo = existentes.length
         while (usados.has(`${socio.codigo_socio}-${sufijo}`)) sufijo++
         setNumeroAcuerdo(`${socio.codigo_socio}-${sufijo}`)
       } catch (err) {

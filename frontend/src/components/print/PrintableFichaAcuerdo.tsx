@@ -103,12 +103,14 @@ export const PrintableFichaAcuerdo = ({
             break-inside: avoid;
             page-break-inside: avoid;
           }
+        }
 
-          .ficha-print-firma {
-            border-top: 1px solid #111827;
-            padding-top: 6px;
-            margin-top: 48px;
-          }
+        /* Línea para firmar encima del texto, igual en la vista previa y en papel */
+        .ficha-print-firma {
+          border-top: 1px solid #111827;
+          padding-top: 6px;
+          width: 65%;
+          margin: 48px auto 0;
         }
 
         /* La tabla lleva el mismo estilo en la vista previa y en la hoja impresa

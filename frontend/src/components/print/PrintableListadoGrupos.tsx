@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { MarcoVistaPrevia } from './MarcoVistaPrevia';
 import { nombreEnMayusculas } from '../../utils/formatters';
 import { EncabezadoImpresion } from './EncabezadoImpresion';
-import type { GrupoSalud } from '../../services/saludService';
+import { beneficiariosEnLista, type GrupoSalud } from '../../services/saludService';
 
 export type TipoListadoGrupos = 'activos' | 'suspendidos' | 'proximos_suspender';
 
@@ -108,10 +108,10 @@ export const PrintableListadoGrupos = ({ tipo, grupos, vistaPrevia = false, onCe
                   </div>
                 </div>
 
-                {grupo.beneficiarios.length > 0 && (
+                {beneficiariosEnLista(grupo).length > 0 && (
                   <div className="mt-1 border-t border-neutral-100 pt-1 text-[10px]">
                     <span className="font-semibold text-neutral-500">Beneficiarios: </span>
-                    {grupo.beneficiarios.map((b) => (
+                    {beneficiariosEnLista(grupo).map((b) => (
                       <span key={b.beneficiario_id} className="listado-grupos-chip">
                         {nombreEnMayusculas(`${b.nombre} ${b.apellido}`)} &middot; {b.parentesco}
                       </span>

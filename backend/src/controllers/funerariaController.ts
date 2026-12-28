@@ -18,6 +18,7 @@ import { registrarAuditoria } from '../services/auditoriaService';
 import { leerParametroNumerico } from '../services/tarifasService';
 import { motivoNoHabilitado, RESPUESTA_NO_HABILITADO } from '../utils/socioHabilitado';
 import { obtenerOCrearFichaTitular } from '../utils/fichaTitular';
+import { esTraspasado, numeroDeCodigo, numeroSegunCodigo, sugerirNumeroFuneraria } from '../utils/numeroFuneraria';
 import { listarAcuerdosFunerariaParaListado } from '../utils/listadoFuneraria';
 import {
   MAX_BENEFICIARIOS_FUNERARIA,
@@ -666,7 +667,8 @@ const codigoSocialSchema = z.object({
     .string()
     .trim()
     .toUpperCase()
-    .max(30, 'El código sociales admite hasta 30 caracteres')
+    // Es el número del acuerdo: mismo largo que numero_acuerdo
+    .max(20, 'El código sociales admite hasta 20 caracteres')
     .nullable()
     .or(z.literal('')),
 });
@@ -675,6 +677,8 @@ const codigoSocialSchema = z.object({
  * PATCH /api/funeraria/acuerdos/:id/codigo-social
  * Agrega o corrige el código de programas sociales de ESTE acuerdo. Solo se
  * edita desde Funeraria: el código queda registrado en el acuerdo (02/12).
+ * El código ES el número del acuerdo: al guardarlo reemplaza a "expediente-N",
+ * y al quitarlo el acuerdo vuelve a tener un "expediente-N" libre (27/12).
  */
 export const actualizarCodigoSocialAcuerdo = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -697,24 +701,58 @@ export const actualizarCodigoSocialAcuerdo = async (req: Request, res: Response)
       return;
     }
 
-    const existente = await prisma.acuerdoFuneraria.findUnique({ where: { id: acuerdoId } });
+    const existente = await prisma.acuerdoFuneraria.findUnique({
+      where: { id: acuerdoId },
+      include: { beneficiario: { select: { socio: { select: { codigo_socio: true } } } } },
+    });
     if (!existente) {
       res.status(404).json({ success: false, error: { code: 'ACUERDO_NOT_FOUND', message: 'Acuerdo no encontrado' } });
       return;
     }
 
     const codigoSocial = validacion.data.codigo_social || null;
+    if (codigoSocial) {
+      if (numeroDeCodigo(codigoSocial, await esTraspasado(prisma, existente)).length > 20) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'NUMERO_MUY_LARGO',
+            message: 'El acuerdo fue traspasado y su número lleva "-T": el código sociales admite hasta 18 caracteres.',
+          },
+        });
+        return;
+      }
+      const otro = await prisma.acuerdoFuneraria.findFirst({
+        where: { id: { not: acuerdoId }, OR: [{ numero_acuerdo: codigoSocial }, { codigo_social: codigoSocial }] },
+        include: { beneficiario: { select: { socio: { select: { codigo_socio: true, nombre: true, apellido: true } } } } },
+      });
+      if (otro) {
+        const socio = otro.beneficiario.socio;
+        res.status(409).json({
+          success: false,
+          error: {
+            code: 'NUMERO_ACUERDO_EN_USO',
+            message:
+              `El código ${codigoSocial} ya lo tiene el acuerdo de funeraria ${otro.numero_acuerdo || 'sin número'} ` +
+              `del expediente ${socio.codigo_socio} (${socio.nombre} ${socio.apellido}).`,
+          },
+        });
+        return;
+      }
+    }
+
     const acuerdo = await prisma.$transaction(async (tx) => {
+      const numero = await numeroSegunCodigo(tx, existente, codigoSocial, existente.beneficiario.socio.codigo_socio);
       const actualizado = await tx.acuerdoFuneraria.update({
         where: { id: acuerdoId },
-        data: { codigo_social: codigoSocial },
+        data: { codigo_social: codigoSocial, numero_acuerdo: numero },
       });
       await registrarAuditoria(tx, {
         req,
         accion: 'ACTUALIZAR_COD_SOCIAL',
         modulo: 'funeraria',
         registro_id: acuerdoId,
-        antes: { codigo_social: existente.codigo_social },
+        antes: { codigo_social: existente.codigo_social, numero_acuerdo: existente.numero_acuerdo },
         despues: { codigo_social: actualizado.codigo_social, numero_acuerdo: actualizado.numero_acuerdo },
       });
       return actualizado;
@@ -726,6 +764,13 @@ export const actualizarCodigoSocialAcuerdo = async (req: Request, res: Response)
       data: { id: acuerdo.id, numero_acuerdo: acuerdo.numero_acuerdo, codigo_social: acuerdo.codigo_social },
     });
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      res.status(409).json({
+        success: false,
+        error: { code: 'NUMERO_ACUERDO_EN_USO', message: 'Ese número de acuerdo ya lo usa otro acuerdo de funeraria' },
+      });
+      return;
+    }
     logger.error('Error al actualizar el código sociales del acuerdo:', error);
     res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Error al guardar el código sociales' } });
   }
@@ -819,7 +864,8 @@ export const crearAcuerdo = async (req: Request, res: Response): Promise<void> =
         data: {
           beneficiario_id: beneficiarioId,
           tipo_acuerdo_id: tipoAcuerdo.id,
-          numero_acuerdo: data.numero_acuerdo ?? null,
+          // Ningún acuerdo queda sin número: vacío = el propuesto
+          numero_acuerdo: data.numero_acuerdo || (await sugerirNumeroFuneraria(tx, socio.codigo_socio)),
           estado: 'activo',
           semanas_sin_pago: 0,
           fecha_inicio: data.fecha_inicio ? new Date(data.fecha_inicio) : new Date(),
@@ -930,6 +976,16 @@ export const actualizarAcuerdo = async (req: Request, res: Response): Promise<vo
     }
 
     if (data.numero_acuerdo && data.numero_acuerdo !== acuerdoExistente.numero_acuerdo) {
+      if (acuerdoExistente.codigo_social) {
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: 'NUMERO_ES_CODIGO_SOCIAL',
+            message: 'El número de este acuerdo es su código sociales: para cambiarlo, corrige el código sociales.',
+          },
+        });
+      }
+
       const numeroAcuerdoExistente = await prisma.acuerdoFuneraria.findUnique({
         where: { numero_acuerdo: data.numero_acuerdo },
       });
@@ -1240,7 +1296,10 @@ export const revertirFallecidoConNuevoAcuerdo = async (req: Request, res: Respon
       });
     }
 
-    const origen = await prisma.acuerdoFuneraria.findUnique({ where: { id: elegido.acuerdo_id } });
+    const origen = await prisma.acuerdoFuneraria.findUnique({
+      where: { id: elegido.acuerdo_id },
+      include: { beneficiario: { select: { socio: { select: { codigo_socio: true } } } } },
+    });
     if (!origen) {
       return res.status(404).json({ success: false, error: { code: 'ACUERDO_NOT_FOUND', message: 'Acuerdo no encontrado' } });
     }
@@ -1265,7 +1324,7 @@ export const revertirFallecidoConNuevoAcuerdo = async (req: Request, res: Respon
         data: {
           beneficiario_id: origen.beneficiario_id,
           tipo_acuerdo_id: tipoAcuerdo.id,
-          numero_acuerdo: data.numero_acuerdo ?? null,
+          numero_acuerdo: data.numero_acuerdo || (await sugerirNumeroFuneraria(tx, origen.beneficiario.socio.codigo_socio)),
           estado: 'activo',
           semanas_sin_pago: 0,
           fecha_inicio: origen.fecha_inicio,
