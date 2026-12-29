@@ -142,6 +142,8 @@ export interface AbonoPrestamo {
 export interface Prestamo {
   id: number
   numero_prestamo: string
+  /** Con qué ahorro se respalda: se fija al crearlo (29/12) */
+  respaldo_divisas?: boolean
   socio_id: number
   monto_original_usd: string | number
   /** Tasa del dia en que se otorgo: la fila 0 de la libreta va a esta tasa */

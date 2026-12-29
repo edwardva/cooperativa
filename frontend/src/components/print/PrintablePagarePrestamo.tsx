@@ -47,14 +47,18 @@ export const PrintablePagarePrestamo = ({ prestamo, vistaPrevia = false, onCerra
   const inicial = Number(prestamo.inicial_usd ?? 0)
   const inicialAhorro = Number(prestamo.inicial_ahorro_usd ?? 0)
   const aval = Number(prestamo.aval_retiro_usd ?? 0)
-  // Lo que contabilidad transfiere en bolívares, también si el préstamo es en
-  // divisas (29/12): lo escrito o, si no, el monto a la tasa del día
-  const entregaBs = prestamo.monto_entrega_bs != null ? Number(prestamo.monto_entrega_bs) : tasa > 0 ? monto * tasa : null
+  const enDivisas = prestamo.tipo_prestamo.moneda === 'USD'
+  // En bolívares, lo que transfiere contabilidad: lo escrito o el monto a la
+  // tasa del día. El de divisas se entrega en divisas, en físico (29/12), y
+  // línea blanca entrega el producto: ninguno de los dos lleva bolívares
+  const entregaBs = enDivisas ? null : prestamo.monto_entrega_bs != null ? Number(prestamo.monto_entrega_bs) : tasa > 0 ? monto * tasa : null
+  const entregaDivisas = enDivisas && !!prestamo.tipo_prestamo.sin_inicial
+  // Del préstamo; los viejos sin el dato, del tipo
+  const respaldoDivisas = prestamo.respaldo_divisas ?? !!prestamo.tipo_prestamo.respaldo_divisas
   const garantiaAhorro = Number(prestamo.garantia_propia_usd ?? 0)
   const deudor = prestamo.resumen.monto_deudor_usd ?? monto - inicial
   const cuotas = prestamo.cantidad_cuotas ?? prestamo.plan_pagos.length
   const dias = prestamo.dias_por_cuota ?? 21
-  const enDivisas = prestamo.tipo_prestamo.moneda === 'USD'
   const fiadores = [...prestamo.fiadores].sort((a, b) => (a.orden ?? 1) - (b.orden ?? 1))
   const socio = prestamo.socio
   const observacion = (prestamo as { observaciones_aprobacion?: string | null }).observaciones_aprobacion
@@ -87,6 +91,7 @@ export const PrintablePagarePrestamo = ({ prestamo, vistaPrevia = false, onCerra
               <div>
                 MONTO: <span className="font-semibold">{usd(monto)}</span>
                 {entregaBs !== null && ` (${bs(entregaBs)})`}
+                {entregaDivisas && ' en divisas'}
               </div>
               <div>Fecha: {fecha(prestamo.fecha_desembolso ?? prestamo.fecha_solicitud)}</div>
             </div>
@@ -140,11 +145,19 @@ export const PrintablePagarePrestamo = ({ prestamo, vistaPrevia = false, onCerra
                 </td>
               </tr>
             )}
+            {entregaDivisas && (
+              <tr>
+                <th>Se entrega en divisas</th>
+                <td colSpan={3} className="font-semibold">
+                  {usd(monto)} <span className="font-normal">en físico</span>
+                </td>
+              </tr>
+            )}
             {garantiaAhorro > 0 && (
               <tr>
                 <th>Ahorro bloqueado</th>
                 <td colSpan={3}>
-                  {usd(garantiaAhorro)} de su ahorro en {enDivisas ? 'divisas' : 'bolívares'} respaldan este préstamo
+                  {usd(garantiaAhorro)} de su ahorro en {respaldoDivisas ? 'divisas' : 'bolívares'} respaldan este préstamo
                 </td>
               </tr>
             )}
