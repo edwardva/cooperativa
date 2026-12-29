@@ -1127,6 +1127,81 @@ export const actualizarCodigoSocial = async (req: Request, res: Response): Promi
 };
 
 /**
+ * Marcar a un socio como trabajador de El Triunfo.
+ * Acuerdo con la cooperativa (29/12/2026): cualquier cajero puede marcarlo;
+ * quitar la marca y cargar los montos del trabajador queda para el admin.
+ * Idempotente: si ya estaba marcado devuelve el socio sin cambios.
+ * PATCH /api/socios/:id/trabajador-triunfo
+ */
+export const marcarTrabajadorTriunfo = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const socioId = parseInt(req.params.id ?? '', 10);
+
+    if (!Number.isInteger(socioId) || socioId <= 0) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_ID', message: 'ID de socio inválido' },
+      });
+      return;
+    }
+
+    const socioExistente = await prisma.socio.findUnique({ where: { id: socioId } });
+
+    if (!socioExistente) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'SOCIO_NOT_FOUND', message: 'Socio no encontrado' },
+      });
+      return;
+    }
+
+    if (socioExistente.estado === 'retirado') {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'SOCIO_RETIRADO',
+          message: 'No se puede marcar como trabajador a un socio retirado',
+        },
+      });
+      return;
+    }
+
+    if (socioExistente.es_trabajador_triunfo) {
+      res.json({ success: true, data: socioExistente });
+      return;
+    }
+
+    const socio = await prisma.$transaction(async (tx) => {
+      const socio = await tx.socio.update({
+        where: { id: socioId },
+        data: { es_trabajador_triunfo: true },
+      });
+
+      await registrarAuditoria(tx, {
+        req,
+        accion: 'MARCAR_TRABAJADOR',
+        modulo: 'socios',
+        registro_id: socio.id,
+        antes: { es_trabajador_triunfo: false },
+        despues: { es_trabajador_triunfo: true },
+      });
+
+      return socio;
+    });
+
+    logger.info(`Socio marcado como trabajador de El Triunfo: ${socio.codigo_socio} - ${socio.nombre} ${socio.apellido}`);
+
+    res.json({ success: true, data: socio });
+  } catch (error) {
+    logger.error('Error al marcar socio como trabajador:', error);
+    res.status(500).json({
+      success: false,
+      error: { code: 'INTERNAL_ERROR', message: 'Error al marcar socio como trabajador' },
+    });
+  }
+};
+
+/**
  * Retirar un socio con fecha y motivo
  */
 export const retirarSocio = async (req: Request, res: Response): Promise<void> => {

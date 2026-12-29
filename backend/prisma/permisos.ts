@@ -25,7 +25,8 @@ export const PERMISOS_POR_ROL: Record<string, Record<string, string[]>> = {
     // 'reactivar' levanta a mano la suspensión de un socio moroso.
     // 'reactivar_retirado' devuelve a activo a un retirado (p. ej. por faltar
     // dos años a la asamblea) cuando la oficina acepta sus motivos: sólo admin.
-    socios: [...TODO, 'reactivar', 'reactivar_retirado'],
+    // 'marcar_trabajador' marca a un socio como trabajador de El Triunfo.
+    socios: [...TODO, 'reactivar', 'reactivar_retirado', 'marcar_trabajador'],
     ahorro: TODO,
     funeraria: TODO,
     salud: TODO,
@@ -58,7 +59,10 @@ export const PERMISOS_POR_ROL: Record<string, Record<string, string[]>> = {
   },
   cajero: {
     dashboard: ['read'],
-    socios: ['read'],
+    // Acordado con la cooperativa el 29/12/2026: cualquier cajero puede marcar
+    // a un socio como trabajador de El Triunfo. Quitar la marca y actualizar
+    // los montos (ahorro, divisas, aval) sigue siendo sólo del administrador.
+    socios: ['read', 'marcar_trabajador'],
     // Los cajeros cobran y reversan abonos y colectas del día (confirmado)
     prestamos: ['read', 'update', 'delete'],
     ahorro: ['create', 'read'],
