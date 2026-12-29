@@ -60,6 +60,8 @@ const crearSocioSchema = z.object({
   foto: z.string().optional(), // Base64 de la foto
   es_delegado: z.boolean().optional(),
   es_trabajador_triunfo: z.boolean().optional(),
+  // Desde cuándo trabaja en El Triunfo (29/12); sólo si es trabajador
+  fecha_ingreso_trabajo: vacioANulo(z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de ingreso inválida').optional().nullable()),
 });
 
 const actualizarSocioSchema = z.object({
@@ -83,6 +85,8 @@ const actualizarSocioSchema = z.object({
   foto: z.string().optional(), // Base64 de la foto
   es_delegado: z.boolean().optional(),
   es_trabajador_triunfo: z.boolean().optional(),
+  // Desde cuándo trabaja en El Triunfo (29/12); sólo si es trabajador
+  fecha_ingreso_trabajo: vacioANulo(z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de ingreso inválida').optional().nullable()),
   estado: z.enum(['activo', 'suspendido', 'retirado', 'invalido']).optional(),
   // Aval de retiro: lo carga la oficina con lo que informa contabilidad (04/12)
   aval_retiro_usd: z.number().min(0).max(10_000_000).optional(),
@@ -696,6 +700,8 @@ export const crearSocio = async (req: Request, res: Response): Promise<void> => 
           foto: fotoBuffer,
           es_delegado: datos.es_delegado || false,
           es_trabajador_triunfo: datos.es_trabajador_triunfo || false,
+          fecha_ingreso_trabajo:
+            datos.es_trabajador_triunfo && datos.fecha_ingreso_trabajo ? new Date(datos.fecha_ingreso_trabajo) : null,
         },
         include: {
           ubicacion: true,
@@ -927,6 +933,14 @@ export const actualizarSocio = async (req: Request, res: Response): Promise<void
     }
     if (datos.fecha_inscripcion) {
       datosActualizacion.fecha_inscripcion = new Date(datos.fecha_inscripcion);
+    }
+    // La fecha de ingreso al trabajo es sólo del trabajador de El Triunfo: al
+    // quitarle la marca se borra con ella
+    const sigueTrabajador = datos.es_trabajador_triunfo ?? socioExistente.es_trabajador_triunfo;
+    if (!sigueTrabajador) {
+      datosActualizacion.fecha_ingreso_trabajo = null;
+    } else if (datos.fecha_ingreso_trabajo !== undefined) {
+      datosActualizacion.fecha_ingreso_trabajo = datos.fecha_ingreso_trabajo ? new Date(datos.fecha_ingreso_trabajo) : null;
     }
     if (datos.email === '') {
       datosActualizacion.email = null;

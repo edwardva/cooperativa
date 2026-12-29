@@ -95,6 +95,9 @@ model Socio {
   /// feria, que es un expediente en socios_trabajadores). Lo marca la oficina;
   /// el Fondo de Trabajadores lo usa para saber a quién le corresponde.
   es_trabajador_triunfo Boolean     @default(false)
+  /// Desde cuándo trabaja en El Triunfo (pedido del 29/12). No es la fecha de
+  /// inscripción como socio.
+  fecha_ingreso_trabajo DateTime?   @db.Date
   /// Aval de retiro (04/12): las prestaciones que el trabajador del Triunfo va
   /// acumulando. Lo maneja contabilidad; la oficina lo carga a mano cada tanto.
   /// Respalda préstamos de divisas, efectivo y línea blanca.
@@ -873,6 +876,12 @@ model Prestamo {
   porcentaje_respaldo  Decimal @default(100) @db.Decimal(5, 2)
   /// Al saldar se devuelve el ahorro propio una sola vez
   garantias_liberadas  Boolean @default(false)
+  /// Lo que la cooperativa escribió para bloquear del ahorro del socio, con
+  /// la inicial incluida (29/12). Null: se bloquea lo necesario, automático
+  bloqueo_pedido_usd   Decimal? @db.Decimal(12, 2)
+  /// Bolívares que entrega contabilidad por transferencia; va en el pagaré.
+  /// Null: el monto a la tasa del día
+  monto_entrega_bs     Decimal? @db.Decimal(14, 2)
 
   // Aprobación: sólo la necesita quien no cubre el monto con su propio ahorro.
   // Se aprueba en la reunión ordinaria de los martes, sin número de acta.

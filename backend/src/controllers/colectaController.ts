@@ -733,6 +733,8 @@ export const buscarSocioParaColecta = async (req: Request, res: Response): Promi
           saldo_capital_usd: Number(p.saldo_capital_usd),
           saldo_interes_usd: interesHoy,
           interes_a_cobrar_usd: interesACobrar,
+          // Para que el cajero vea a qué tasa corre (29/12)
+          tasa_interes_mensual: usaInteresDiario(p) ? Number(p.tasa_interes_mensual) : null,
           saldo_mora_usd: Number(p.saldo_mora_usd),
 
           fecha_desembolso: p.fecha_desembolso,
@@ -2203,7 +2205,8 @@ export const reportePorServicio = async (req: Request, res: Response): Promise<v
     const [movimientosAhorro, abonosSueltos, desembolsos] = await Promise.all([
       fueraDeColecta && incluye('ahorro')
         ? prisma.movimientoAhorro.findMany({
-            where: { fecha_movimiento: { gte: desde, lte: hasta }, ...filtroUsuario },
+            // Lo que escribe la oficina según contabilidad no es dinero de caja (29/12)
+            where: { fecha_movimiento: { gte: desde, lte: hasta }, ...filtroUsuario, NOT: { canal: 'contabilidad' } },
             include: {
               cuenta: {
                 select: {
@@ -2511,7 +2514,7 @@ export const reporteCaja = async (req: Request, res: Response): Promise<void> =>
     const [movimientosAhorro, abonosSueltos] = sinFiltrosDeColecta
       ? await Promise.all([
           prisma.movimientoAhorro.findMany({
-            where: { fecha_movimiento: { gte: desde, lte: hasta }, ...filtroCaja, ...filtroUsuario },
+            where: { fecha_movimiento: { gte: desde, lte: hasta }, ...filtroCaja, ...filtroUsuario, NOT: { canal: 'contabilidad' } },
             orderBy: { fecha_movimiento: 'asc' },
             include: {
               cuenta: { select: { numero_cuenta: true, socio: { select: { codigo_socio: true, nombre: true, apellido: true } } } },

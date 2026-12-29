@@ -72,6 +72,7 @@ interface Socio {
   es_delegado: boolean
   /** Empleado de la cooperativa El Triunfo (no el trabajador de feria) */
   es_trabajador_triunfo?: boolean
+  fecha_ingreso_trabajo?: string | null
   aval_retiro_usd?: string | number
   ubicacion_id: number | null
   autorizado_nombre: string | null
@@ -110,6 +111,8 @@ interface SocioFormData {
   autorizado_cedula: string
   es_delegado: boolean
   es_trabajador_triunfo: boolean
+  /** Desde cuándo trabaja en El Triunfo (29/12) */
+  fecha_ingreso_trabajo: string
   notas: string
   foto?: string // Base64 de la foto
   /** Aval de retiro en USD: sólo trabajadores del Triunfo, al editar (04/12) */
@@ -227,6 +230,7 @@ const emptyForm = (): SocioFormData => ({
   autorizado_cedula: '',
   es_delegado: false,
   es_trabajador_triunfo: false,
+  fecha_ingreso_trabajo: '',
   notas: '',
   aval_retiro_usd: '',
 })
@@ -675,6 +679,7 @@ export const SociosPage = () => {
       autorizado_cedula: socio.autorizado_cedula ?? '',
       es_delegado: socio.es_delegado ?? false,
       es_trabajador_triunfo: socio.es_trabajador_triunfo ?? false,
+      fecha_ingreso_trabajo: normalizarFechaParaInput(socio.fecha_ingreso_trabajo),
       aval_retiro_usd: Number(socio.aval_retiro_usd ?? 0) > 0 ? String(Number(socio.aval_retiro_usd)) : '',
       // Solo la observacion; las lineas del sistema se reponen al guardar
       notas: notasDeOficina(socio.notas),
@@ -1007,9 +1012,11 @@ export const SociosPage = () => {
 
     try {
       // Se envia normalizada para que "V-12.345.678" y "12345678" no convivan
-      const { aval_retiro_usd: avalEscrito, ...resto } = formData
+      const { aval_retiro_usd: avalEscrito, fecha_ingreso_trabajo: ingresoTrabajo, ...resto } = formData
       const datos = {
         ...resto,
+        // La fecha de ingreso al trabajo va sólo con la marca de trabajador
+        fecha_ingreso_trabajo: formData.es_trabajador_triunfo ? ingresoTrabajo || null : null,
         // El aval de retiro se manda sólo al editar a un trabajador del Triunfo
         ...(modoEdicion && formData.es_trabajador_triunfo
           ? { aval_retiro_usd: parseFloat(avalEscrito) || 0 }
@@ -1919,6 +1926,22 @@ export const SociosPage = () => {
                       })}
                     </div>
                   </div>
+                  {/* Desde cuándo trabaja en la cooperativa (29/12) */}
+                  {formData.es_trabajador_triunfo && (
+                    <label className="mt-3 block text-sm font-medium text-neutral-700">
+                      <span className="mb-1 block">Fecha de ingreso como trabajador</span>
+                      <input
+                        type="date"
+                        max={getFechaHoy()}
+                        value={formData.fecha_ingreso_trabajo}
+                        onChange={(e) => actualizarCampo('fecha_ingreso_trabajo', e.target.value)}
+                        className={`${controlClass} max-w-xs`}
+                      />
+                      <span className="mt-1 block text-xs font-normal text-neutral-600">
+                        Desde cuándo trabaja en El Triunfo. No es la fecha de inscripción como socio.
+                      </span>
+                    </label>
+                  )}
                   {/* Aval de retiro: lo que informa contabilidad (04/12) */}
                   {modoEdicion && formData.es_trabajador_triunfo && (
                     <label className="mt-3 block text-sm font-medium text-neutral-700">

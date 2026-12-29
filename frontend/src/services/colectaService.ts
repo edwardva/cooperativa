@@ -76,6 +76,8 @@ export interface Cobrable {
   saldo_interes_usd?: number
   /** Interés corrido + mora que se suma al monto del abono (0 en los préstamos viejos) */
   interes_a_cobrar_usd?: number
+  /** % mensual que corre por día; null en los préstamos viejos */
+  tasa_interes_mensual?: number | null
   saldo_mora_usd?: number
   cuota_semanal_usd?: number
   cuota_semanal_bs?: number

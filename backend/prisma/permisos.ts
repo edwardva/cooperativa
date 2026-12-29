@@ -79,6 +79,9 @@ export const PERMISOS_POR_ROL: Record<string, Record<string, string[]>> = {
     salud_feria: ['create', 'read'],
     impresion: ['create', 'read'],
     reportes: ['read'],
+    // La consulta de salud y funeraria la hace quien esté en caja (29/12): son
+    // unos 20 que rotan, no se le crea usuario aparte a cada uno
+    consulta_servicios: ['read'],
   },
   // Contabilidad de ahorro: ve todo e imprime o exporta, sin cambiar nada
   consulta: {
