@@ -427,13 +427,16 @@ export const ColectaClasica = ({
                 <Th right>Monto$</Th>
                 <Th right>Abo$</Th>
                 <Th right>Saldo$</Th>
+                {/* Lo que va de interés hoy, sin escribir el abono: el socio pregunta
+                    cuánto paga de interés si abona ya, aunque no haya caído en mora (29/12) */}
+                <Th right>Interés hoy$</Th>
                 {/* Cobrar el préstamo desde la colecta (03/12) */}
                 <Th right>Abonar $</Th>
               </tr>
             </thead>
             <tbody>
               {prestamos.length === 0 ? (
-                <Vacio columnas={8} />
+                <Vacio columnas={9} />
               ) : (
                 prestamos.map((p: Cobrable) => {
                   const cobro = cobroDeAbono(p, abonoPrestamo(p))
@@ -450,6 +453,19 @@ export const ColectaClasica = ({
                     <Td right>{money(p.monto_original_usd)}</Td>
                     <Td right>{money(p.abonado_usd)}</Td>
                     <Td right>{money(p.saldo_usd)}</Td>
+                    <td className="px-2 py-1 text-right tabular-nums" title="Interés corrido hasta hoy más la mora: se suma a lo que abone">
+                      {p.tasa_interes_mensual != null ? (
+                        <>
+                          <span className="font-semibold text-neutral-900">{money(p.interes_a_cobrar_usd ?? 0)}</span>
+                          <p className="text-[11px] text-neutral-500">
+                            {p.dias_sin_abonar != null && `${p.dias_sin_abonar} día${p.dias_sin_abonar === 1 ? '' : 's'} · `}
+                            {p.tasa_interes_mensual}% mensual
+                          </p>
+                        </>
+                      ) : (
+                        <span className="text-neutral-400" title="Préstamo del plan anterior: el interés va en la cuota">—</span>
+                      )}
+                    </td>
                     <td className="px-2 py-1 text-right">
                       <div className="flex items-center justify-end gap-1">
                         {/* La cuota de hoy: capital + interés corrido + mora */}

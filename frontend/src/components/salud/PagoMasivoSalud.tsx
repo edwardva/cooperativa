@@ -9,7 +9,7 @@
 // adelantada. Un acuerdo que ya cubre esa semana no se vuelve a cobrar.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowLeft, CheckCircle2, History, Loader2, Printer, Receipt, Search } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CheckCircle2, Download, History, Loader2, Printer, Receipt, Search } from 'lucide-react'
 import { Card } from '../ui/Card'
 import { Button } from '../ui/Button'
 import { Badge } from '../ui/Badge'
@@ -25,6 +25,23 @@ import { dia, hoyISO, money, semanaYFecha } from './pagoMasivoComun'
 const controlClass =
   'block w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 disabled:bg-neutral-100'
 const labelClass = 'block text-sm font-medium text-neutral-700'
+
+/**
+ * Baja el listado calculado como archivo para Excel, sin registrar nada
+ * (29/12): la oficina se lo manda a la feria y registra el pago el día en que
+ * la feria paga. Punto y coma y BOM para que Excel en español lo abra con los
+ * acentos y las columnas en su sitio.
+ */
+const descargarListado = (nombre: string, columnas: string[], filas: string[][]) => {
+  const celda = (v: string) => (/[";\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+  const texto = [columnas, ...filas].map((f) => f.map(celda).join(';')).join('\r\n')
+  const url = URL.createObjectURL(new Blob(['\ufeff' + texto], { type: 'text/csv;charset=utf-8' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = nombre
+  a.click()
+  URL.revokeObjectURL(url)
+}
 
 const redondear = (v: number) => Math.round(v * 100) / 100
 
@@ -327,8 +344,38 @@ export function PagoMasivoSalud({ puedeRegistrar, pedido, cambios, onRegistrado,
                   <Printer className="h-4 w-4" />
                   Imprimir
                 </Button>
+                <Button
+                  variant="secondary"
+                  disabled={renglones.length === 0}
+                  onClick={() =>
+                    descargarListado(
+                      `pago-masivo-${previa.ubicacion.codigo}-semana-${previa.hasta.semana}.csv`,
+                      ['Expediente', 'Cédula', 'Socio', 'Acuerdo', 'Pagado hasta', 'Semanas', 'Monto $', 'Monto Bs'],
+                      [
+                        ...renglones.map(({ s, a }) => [
+                          s.codigo_socio,
+                          s.cedula,
+                          s.nombre,
+                          a.numero_acuerdo ?? String(a.acuerdo_id),
+                          dia(a.cobertura_fecha),
+                          String(a.semanas),
+                          money(a.monto_usd),
+                          money(a.monto_bs),
+                        ]),
+                        ['TOTAL', '', '', '', '', String(previa.resumen.semanas), money(previa.resumen.monto_usd), money(previa.monto_bs)],
+                      ]
+                    )
+                  }
+                >
+                  <Download className="h-4 w-4" />
+                  Descargar Excel
+                </Button>
               </div>
             </div>
+            <p className="border-b border-neutral-200 bg-primary-50/60 px-4 py-2 text-xs text-neutral-700">
+              Esto todavía no registra nada ni entra en la caja. Puede imprimirlo o descargarlo para enviarlo a la feria, y
+              registrar el pago el día en que la feria pague.
+            </p>
             <div className="max-h-[28rem] overflow-auto">
               <table className="min-w-full text-sm">
                 <thead className="sticky top-0 bg-neutral-50 text-left text-xs uppercase text-neutral-500">

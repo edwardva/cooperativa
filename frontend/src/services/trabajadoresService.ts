@@ -139,3 +139,45 @@ export const retirarTrabajador = async (
   const response = await apiClient.post(`/trabajadores/${id}/retiro`, datos)
   return response.data
 }
+
+// ============================================
+// MONTOS DE LOS SOCIOS TRABAJADORES DE EL TRIUNFO (29/12)
+// ============================================
+
+/** Una cuenta de ahorro, en su propia moneda */
+export interface CuentaTrabajadorTriunfo {
+  id: number
+  numero_cuenta: string
+  tipo: string
+  moneda: 'bs' | 'usd'
+  saldo: number
+  bloqueado: number
+  disponible: number
+}
+
+export interface MontosTrabajadorTriunfo {
+  socio_id: number
+  codigo_socio: string
+  cedula: string
+  nombre: string
+  estado: string
+  /** Desde cuándo trabaja en El Triunfo; se anota en Socios */
+  fecha_ingreso_trabajo: string | null
+  cuentas: CuentaTrabajadorTriunfo[]
+  ahorro_bs: { saldo: number; bloqueado: number; disponible: number }
+  ahorro_usd: { saldo: number; bloqueado: number; disponible: number }
+  aval: { acumulado_usd: number; bloqueado_usd: number; disponible_usd: number; actualizado_at: string | null }
+  prestamos: { numero_prestamo: string; tipo: string; estado: string; saldo_usd: number; ahorro_bloqueado_usd: number }[]
+  deuda_usd: number
+  /** Última vez que se escribieron saldos según contabilidad */
+  actualizado_contabilidad_at: string | null
+}
+
+export const montosTriunfo = async (): Promise<{ success: boolean; data: MontosTrabajadorTriunfo[] }> =>
+  (await apiClient.get('/trabajadores/triunfo/montos')).data
+
+export const actualizarMontosTriunfo = async (
+  socioId: number,
+  datos: { cuentas: { cuenta_id: number; saldo: number }[]; aval_retiro_usd?: number | null; nota?: string | null }
+): Promise<{ success: boolean; data: MontosTrabajadorTriunfo }> =>
+  (await apiClient.put(`/trabajadores/triunfo/${socioId}/montos`, datos)).data

@@ -20,6 +20,7 @@ import { registrarAuditoria } from '../services/auditoriaService';
 import { normalizarIdentificacion } from '../services/personasService';
 import { etiquetaFeria, formatearTrabajador, includeTrabajador } from '../services/trabajadoresService';
 import { unirTrabajadores } from '../services/listadoTrabajadoresService';
+import { actualizarMontosTriunfo, montosTriunfo } from '../services/montosTriunfoService';
 import { verificarCupoPorCedula } from '../services/sectorFeriaService';
 import { datosPersona, personaSchema } from './personasController';
 import { bloquearTrabajador } from '../utils/bloqueos';
@@ -146,6 +147,7 @@ const selectTriunfo = {
   telefono: true,
   estado: true,
   persona_id: true,
+  fecha_ingreso_trabajo: true,
   persona: { select: includeTrabajador.persona.select },
   ubicacion: { select: { id: true, codigo: true, nombre: true, direccion: true } },
 } satisfies Prisma.SocioSelect;
@@ -156,9 +158,9 @@ const formatearTriunfo = (s: Prisma.SocioGetPayload<{ select: typeof selectTriun
   id: s.id,
   persona_id: s.persona_id,
   codigo_trabajador: s.codigo_socio,
-  // La fecha en que entró a trabajar no se registra; la de inscripción como
-  // socio es otra cosa y no se hace pasar por ella
-  fecha_ingreso: null,
+  // La que se anota en Socios (29/12); la de inscripción como socio es otra
+  // cosa y no se hace pasar por ella
+  fecha_ingreso: s.fecha_ingreso_trabajo,
   estado: s.estado,
   persona: s.persona ?? {
     id: null,
@@ -211,9 +213,10 @@ export const listarTrabajadores = async (req: Request, res: Response): Promise<v
     const desde = q.ingreso_desde ? fechaDia(String(q.ingreso_desde), 'Ingreso desde') : null;
     const hasta = q.ingreso_hasta ? fechaDia(String(q.ingreso_hasta), 'Ingreso hasta') : null;
     if (desde || hasta) {
-      where.fecha_ingreso = { ...(desde ? { gte: desde } : {}), ...(hasta ? { lte: hasta } : {}) };
-      // De los de El Triunfo no hay fecha de ingreso que comparar
-      conTriunfo = false;
+      const rango = { ...(desde ? { gte: desde } : {}), ...(hasta ? { lte: hasta } : {}) };
+      where.fecha_ingreso = rango;
+      // Los de El Triunfo, por la que se anota en Socios; quien no la tiene no sale
+      whereTriunfo.fecha_ingreso_trabajo = rango;
     }
 
     const busqueda = String(q.busqueda ?? '').trim();
@@ -611,5 +614,40 @@ export const retirarTrabajador = async (req: Request, res: Response): Promise<vo
     res.json({ success: true, data: await cargarDetalle(id), message: 'Retiro registrado' });
   } catch (error) {
     responderError(res, error, 'Error al retirar el trabajador');
+  }
+};
+
+// ============================================
+// MONTOS DE LOS SOCIOS TRABAJADORES DE EL TRIUNFO (29/12)
+// ============================================
+
+const montosSchema = z.object({
+  cuentas: z
+    .array(z.object({ cuenta_id: z.number().int().positive(), saldo: z.number().min(0).max(100_000_000_000) }))
+    .max(20)
+    .default([]),
+  aval_retiro_usd: z.number().min(0).max(10_000_000).optional().nullable(),
+  nota: z.string().trim().max(200).optional().nullable(),
+});
+
+/** GET /api/trabajadores/triunfo/montos — ahorro, aval de retiro y deuda de cada uno */
+export const listarMontosTriunfo = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    res.json({ success: true, data: await montosTriunfo() });
+  } catch (error) {
+    responderError(res, error, 'Error al consultar los montos de los trabajadores');
+  }
+};
+
+/** PUT /api/trabajadores/triunfo/:socioId/montos — lo que informó contabilidad */
+export const actualizarMontosTrabajadorTriunfo = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const socioId = parseInt(String(req.params.socioId), 10);
+    if (isNaN(socioId)) throw new BadRequestError('ID inválido');
+    const v = montosSchema.safeParse(req.body);
+    if (!v.success) throw new BadRequestError(v.error.errors[0]?.message ?? 'Datos inválidos');
+    res.json({ success: true, data: await actualizarMontosTriunfo(socioId, v.data, req) });
+  } catch (error) {
+    responderError(res, error, 'Error al guardar los montos');
   }
 };

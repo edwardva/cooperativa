@@ -31,6 +31,8 @@ export interface Socio {
   es_delegado: boolean
   /** Empleado de la cooperativa El Triunfo (no el trabajador de feria) */
   es_trabajador_triunfo?: boolean
+  /** Desde cuándo trabaja en El Triunfo (29/12) */
+  fecha_ingreso_trabajo?: string | null
   /** Aval de retiro: prestaciones acumuladas que carga la oficina (04/12) */
   aval_retiro_usd?: string | number
   aval_retiro_actualizado_at?: string | null
@@ -65,6 +67,8 @@ export interface SocioFormData {
   autorizado_cedula: string
   es_delegado: boolean
   es_trabajador_triunfo: boolean
+  /** Sólo los trabajadores de El Triunfo; vacío = sin fecha */
+  fecha_ingreso_trabajo?: string | null
   notas: string
   foto?: string // Base64 de la foto
   /** Sólo al editar a un trabajador del Triunfo */

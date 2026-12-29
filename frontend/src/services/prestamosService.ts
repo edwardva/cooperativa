@@ -162,6 +162,10 @@ export interface Prestamo {
   aval_retiro_usd?: string | number
   /** Ahorro propio bloqueado como garantía (desde la solicitud, 04/12) */
   garantia_propia_usd?: string | number
+  /** Lo que la cooperativa escribió para bloquear del ahorro (29/12); null = automático */
+  bloqueo_pedido_usd?: string | number | null
+  /** Bolívares que entrega contabilidad (29/12); null = el monto a la tasa */
+  monto_entrega_bs?: string | number | null
   estado: EstadoPrestamo
   fecha_solicitud?: string | null
   fecha_aprobacion?: string | null
@@ -377,6 +381,9 @@ export const crearPrestamo = async (datos: {
   inicial_efectivo_bs?: number
   /** Aval de retiro del trabajador que lo respalda (04/12) */
   aval_retiro_usd?: number
+  /** Cuánto bloquear del ahorro del socio, inicial incluida; sin enviar = automático */
+  bloqueo_ahorro_usd?: number | null
+  monto_entrega_bs?: number | null
   observaciones?: string | null
 }): Promise<Respuesta<PrestamoDetalle>> => {
   const response = await apiClient.post('/prestamos', datos)
@@ -397,6 +404,7 @@ export const aprobarPrestamo = async (
     inicial_ahorro_usd?: number
     inicial_efectivo_usd?: number
     inicial_efectivo_bs?: number
+    monto_entrega_bs?: number | null
     observaciones?: string | null
   }
 ): Promise<Respuesta<PrestamoDetalle>> => {

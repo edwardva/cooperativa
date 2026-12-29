@@ -51,6 +51,7 @@ import type { EstadoTrabajador, TrabajadorDetalle, TrabajadorListado } from '../
 import type { ResultadoIdentificacion, TipoIdentificacion } from '../services/personasService'
 import type { Ubicacion } from '../services/feriasService'
 import { useNombresCne, claseAvisoCne } from '../hooks/useNombresCne'
+import { MontosTriunfo } from '../components/trabajadores/MontosTriunfo'
 
 const controlClass =
   'w-full rounded-lg border border-neutral-200 bg-white px-3 py-2.5 text-sm text-neutral-900 outline-none transition-all focus:border-primary-500 focus:ring-2 focus:ring-primary-100 read-only:bg-neutral-50 read-only:text-neutral-600 disabled:bg-neutral-50'
@@ -79,9 +80,10 @@ const ESTADOS: { value: EstadoTrabajador; label: string }[] = [
   { value: 'retirado', label: 'Retirados' },
 ]
 
+// La cooperativa los llama siempre «socio trabajador» (29/12)
 const TIPOS = [
-  { value: 'feria', label: 'De feria' },
-  { value: 'triunfo', label: 'De El Triunfo' },
+  { value: 'feria', label: 'Socio trabajador feria' },
+  { value: 'triunfo', label: 'Socio trabajador El Triunfo' },
 ]
 
 const textoTipo = (t: TrabajadorListado) =>
@@ -228,8 +230,8 @@ export default function TrabajadoresPage() {
     )
     const feria = ferias.find((f) => String(f.id) === feriaFiltro)
     return {
-      titulo: 'Listado de trabajadores',
-      subtitulo: 'Trabajadores de las ferias y de El Triunfo',
+      titulo: 'Listado de socios trabajadores',
+      subtitulo: 'Socios trabajadores de feria y de El Triunfo',
       filtros: [
         { label: 'Tipo', value: TIPOS.find((x) => x.value === tipoFiltro)?.label ?? 'Todos' },
         { label: 'Feria', value: feria ? nombreFeria(feria) : 'Todas' },
@@ -237,7 +239,7 @@ export default function TrabajadoresPage() {
         { label: 'Ingreso', value: textoRango({ desde, hasta }) },
         ...(busquedaAplicada ? [{ label: 'Búsqueda', value: busquedaAplicada }] : []),
       ],
-      resumenes: [{ label: 'Trabajadores', value: String(todos.length) }],
+      resumenes: [{ label: 'Socios trabajadores', value: String(todos.length) }],
       columnas: ['Código', 'Identificación', 'Trabajador', 'Tipo', 'Feria o sector', 'Ingreso', 'Salud', 'Estado'],
       columnasMayusculas: ['Trabajador'],
       filas: todos.map((t) => [
@@ -505,19 +507,19 @@ export default function TrabajadoresPage() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold text-neutral-900">
             <HardHat className="h-6 w-6 text-primary-600" />
-            Trabajadores
+            Socio trabajador
           </h1>
           <p className="mt-1 text-sm text-neutral-500">
             Los de feria, con su expediente laboral y la salud que les asigna la feria, y los de El Triunfo, que se marcan
-            en Socios.
+            en Socios y cuyo ahorro y aval de retiro informa contabilidad.
           </p>
         </div>
         <div className="flex flex-wrap gap-3">
-          <BotonImprimirListado disabled={total === 0} preparar={prepararListado} />
+          {tipoFiltro !== 'triunfo' && <BotonImprimirListado disabled={total === 0} preparar={prepararListado} />}
           {puedeCrear && (
             <Button onClick={abrirAlta}>
               <Plus className="h-4 w-4" />
-              Nuevo trabajador de feria
+              Nuevo socio trabajador de feria
             </Button>
           )}
         </div>
@@ -533,9 +535,32 @@ export default function TrabajadoresPage() {
         </div>
       )}
 
+      {/* Feria y El Triunfo, cada uno a la vista (29/12) */}
+      <div className="flex gap-1 overflow-x-auto border-b border-neutral-200" role="tablist">
+        {[{ value: '', label: 'Todos' }, ...TIPOS].map((x) => (
+          <button
+            key={x.value}
+            role="tab"
+            aria-selected={tipoFiltro === x.value}
+            onClick={() => {
+              setTipoFiltro(x.value)
+              setPagina(1)
+            }}
+            className={`-mb-px whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium transition ${
+              tipoFiltro === x.value ? 'border-primary-600 text-primary-700' : 'border-transparent text-neutral-500 hover:text-neutral-800'
+            }`}
+          >
+            {x.label}
+          </button>
+        ))}
+      </div>
+
+      {tipoFiltro === 'triunfo' && <MontosTriunfo puedeEditar={puedeEditar} version={visita} />}
+
+      {tipoFiltro !== 'triunfo' && (<>
       {/* Filtros (RF-FER-06) */}
       <Card className="p-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <label className={`${labelClass} lg:col-span-2`}>
             <span className="mb-1.5 block">Buscar</span>
             <div className="relative">
@@ -547,19 +572,6 @@ export default function TrabajadoresPage() {
                 className={`${controlClass} pl-9`}
               />
             </div>
-          </label>
-          <label className={labelClass}>
-            <span className="mb-1.5 block">Tipo</span>
-            <select
-              value={tipoFiltro}
-              onChange={(e) => { setTipoFiltro(e.target.value); setPagina(1) }}
-              className={selectClass}
-            >
-              <option value="">Todos</option>
-              {TIPOS.map((x) => (
-                <option key={x.value} value={x.value}>{x.label}</option>
-              ))}
-            </select>
           </label>
           <label className={labelClass}>
             <span className="mb-1.5 block">Feria actual</span>
@@ -589,7 +601,7 @@ export default function TrabajadoresPage() {
               ))}
             </select>
           </label>
-          <div className="grid grid-cols-2 gap-2 sm:col-span-2 lg:col-span-6 lg:max-w-md">
+          <div className="grid grid-cols-2 gap-2 sm:col-span-2 lg:col-span-5 lg:max-w-md">
             <label className={labelClass}>
               <span className="mb-1.5 block">Ingreso desde</span>
               <input type="date" value={desde} onChange={(e) => { setDesde(e.target.value); setPagina(1) }} className={controlClass} />
@@ -683,6 +695,7 @@ export default function TrabajadoresPage() {
           </div>
         </div>
       </Card>
+      </>)}
 
       {/* ================= FICHA ================= */}
       <Drawer

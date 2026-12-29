@@ -47,7 +47,7 @@ const navigationItems: NavItem[] = [
   { name: 'Tableros', path: '/tableros', icon: BarChart3, modulo: 'dashboard' },
   { name: 'Socios', path: '/socios', icon: Users, modulo: 'socios' },
 
-  { name: 'Trabajadores', path: '/trabajadores', icon: HardHat, modulo: 'trabajadores' },
+  { name: 'Socio trabajador', path: '/trabajadores', icon: HardHat, modulo: 'trabajadores' },
   { name: 'Ahorro', path: '/ahorro', icon: Wallet, modulo: 'ahorro' },
   { name: 'Préstamos', path: '/prestamos', icon: DollarSign, modulo: 'prestamos' },
   { name: 'Colecta', path: '/colecta', icon: ClipboardList, modulo: 'colecta' },

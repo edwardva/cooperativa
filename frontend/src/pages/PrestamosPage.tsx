@@ -140,6 +140,11 @@ export default function PrestamosPage() {
   // Aval de retiro del trabajador que respalda el préstamo (04/12)
   const [avalUsado, setAvalUsado] = useState('')
   const [avalSocio, setAvalSocio] = useState<AvalRetiroSocio | null>(null)
+  // Cuánto bloquear de su ahorro y cuántos bolívares se entregan (29/12): lo
+  // escribe la cooperativa; vacío, lo calcula el sistema
+  const [bloqueoAhorro, setBloqueoAhorro] = useState('')
+  const [entregaBs, setEntregaBs] = useState('')
+  const [ahorroLibreSocio, setAhorroLibreSocio] = useState<number | null>(null)
   const [simulacion, setSimulacion] = useState<Simulacion | null>(null)
   // Con lo que cada fiador tenía bloqueado y disponible al agregarlo (03/12)
   const [fiadores, setFiadores] = useState<
@@ -158,6 +163,7 @@ export default function PrestamosPage() {
   const [aprobInicialAhorro, setAprobInicialAhorro] = useState('')
   const [aprobInicialBs, setAprobInicialBs] = useState('')
   const [aprobInicialEfectivo, setAprobInicialEfectivo] = useState('')
+  const [aprobEntregaBs, setAprobEntregaBs] = useState('')
 
   // --- Abono ---
   const [modalAbono, setModalAbono] = useState(false)
@@ -319,6 +325,8 @@ export default function PrestamosPage() {
     setInicialEfectivo('')
     setAvalUsado('')
     setAvalSocio(null)
+    setBloqueoAhorro('')
+    setEntregaBs('')
     setFiadores([])
     setErrorForm('')
     setModalNuevo(true)
@@ -359,6 +367,8 @@ export default function PrestamosPage() {
         inicial_efectivo_usd: sinInicial || tipoElegido?.moneda !== 'USD' ? 0 : parseFloat(inicialEfectivo) || 0,
         inicial_efectivo_bs: sinInicial || tipoElegido?.moneda === 'USD' ? 0 : parseFloat(inicialBs) || 0,
         aval_retiro_usd: usaAval ? parseFloat(avalUsado) || 0 : 0,
+        bloqueo_ahorro_usd: bloqueoAhorro.trim() === '' ? null : parseFloat(bloqueoAhorro) || 0,
+        monto_entrega_bs: parseFloat(entregaBs) > 0 ? parseFloat(entregaBs) : null,
         // Línea blanca no lleva fiadores, ni el trabajador en gastos médicos
         ...(tipoElegido?.permite_fiadores === false || directoTrabajador ? { fiadores: [] } : {}),
       })
@@ -391,12 +401,14 @@ export default function PrestamosPage() {
         inicial_efectivo_usd:
           detalle.tipo_prestamo.sin_inicial || detalle.tipo_prestamo.moneda !== 'USD' ? 0 : parseFloat(aprobInicialEfectivo) || 0,
         inicial_efectivo_bs: detalle.tipo_prestamo.sin_inicial || detalle.tipo_prestamo.moneda === 'USD' ? 0 : parseFloat(aprobInicialBs) || 0,
+        monto_entrega_bs: parseFloat(aprobEntregaBs) > 0 ? parseFloat(aprobEntregaBs) : null,
       })
       if (!r.success) throw new Error('No fue posible aprobar el prestamo')
       setDetalle(r.data)
       setAprobInicialAhorro('')
       setAprobInicialBs('')
       setAprobInicialEfectivo('')
+      setAprobEntregaBs('')
       await cargar()
     } catch (err) {
       window.alert(getErrorMessage(err) || 'Error al aprobar el prestamo')
@@ -524,6 +536,25 @@ export default function PrestamosPage() {
   const directoTrabajador = !!tipoElegido?.trabajador_sin_fianza && !!socioElegido?.es_trabajador_triunfo
   // Aval de retiro (04/12): trabajador, en divisas, efectivo y línea blanca
   const usaAval = !!tipoElegido?.admite_aval_retiro && !!socioElegido?.es_trabajador_triunfo
+
+  // Ahorro libre del socio en la moneda que respalda este tipo (29/12)
+  const respaldoDivisas = !!tipoElegido?.respaldo_divisas
+  useEffect(() => {
+    setAhorroLibreSocio(null)
+    if (!socioElegido || !tipoElegido) return
+    let vigente = true
+    prestamosService
+      .obtenerFichaFiador(socioElegido.id, respaldoDivisas)
+      .then((r) => {
+        if (!vigente) return
+        const cuentas = r.data.cuentas.filter((c) => c.cuenta_para_respaldo !== false)
+        setAhorroLibreSocio(Math.round(cuentas.reduce((a, c) => a + c.disponible_usd, 0) * 100) / 100)
+      })
+      .catch(() => undefined) // sin el dato sólo falta la ayuda; el servidor valida igual
+    return () => {
+      vigente = false
+    }
+  }, [socioElegido, tipoElegido, respaldoDivisas])
   // Gastos médicos (15/12): el directo es para el trabajador; al socio que no lo
   // es le corresponde el tipo con interés y respaldo parcial
   const tipoParaSocios = tipos.find((t) => t.respaldo_parcial && t.estado)
@@ -1076,6 +1107,80 @@ export default function PrestamosPage() {
                 </div>
               )}
 
+              {/* Ahorro a bloquear y bolívares a entregar (29/12): el préstamo se
+                  respalda con su ahorro y contabilidad transfiere en bolívares */}
+              {simulacion && socioElegido && (() => {
+                const libre = ahorroLibreSocio ?? 0
+                const inicialConAhorro = sinInicial ? 0 : Math.min(parseFloat(inicialAhorro) || 0, simulacion.inicial_usd)
+                const conFiadores = tipoElegido?.permite_fiadores !== false && !directoTrabajador
+                const automatico = conFiadores
+                  ? Math.max(inicialConAhorro, Math.min(libre, (simulacion.respaldo_exigido_usd ?? simulacion.monto_usd) - (usaAval ? parseFloat(avalUsado) || 0 : 0)))
+                  : inicialConAhorro
+                const escrito = bloqueoAhorro.trim() === '' ? null : parseFloat(bloqueoAhorro) || 0
+                const bloquea = Math.max(0, Math.round((escrito ?? Math.min(automatico, libre)) * 100) / 100)
+                const bsCalculado = Math.round(simulacion.monto_usd * simulacion.tasa_cambio * 100) / 100
+                return (
+                  <div className="rounded-xl border border-neutral-200 p-4">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
+                      Ahorro del socio y entrega
+                    </p>
+                    {conFiadores && (
+                      <>
+                        <div className="mt-2 grid grid-cols-3 gap-2 rounded-lg bg-neutral-50 px-3 py-2 text-sm">
+                          <div>
+                            <p className="text-xs text-neutral-500">Disponible en {respaldoDivisas ? 'divisas' : 'bolívares'}</p>
+                            <p className="font-semibold tabular-nums">{ahorroLibreSocio === null ? '…' : `$${money(libre)}`}</p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-neutral-500">Se bloquea</p>
+                            <p className="font-semibold tabular-nums text-amber-800">${money(bloquea)}</p>
+                          </div>
+                          <div>
+                            <p className="text-xs text-neutral-500">Le queda libre</p>
+                            <p className={`font-semibold tabular-nums ${libre - bloquea < -0.009 ? 'text-rose-600' : ''}`}>${money(libre - bloquea)}</p>
+                          </div>
+                        </div>
+                        <label className={`${labelClass} mt-3 block`}>
+                          <span className="mb-1.5 block">
+                            Monto a bloquear de su ahorro en {respaldoDivisas ? 'divisas' : 'bolívares'} (USD)
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={bloqueoAhorro}
+                            onChange={(e) => setBloqueoAhorro(e.target.value)}
+                            placeholder={`Automático: ${money(Math.min(automatico, libre))}`}
+                            className={controlClass}
+                          />
+                        </label>
+                        {escrito !== null && escrito > libre + 0.009 && (
+                          <p className="mt-2 text-xs text-rose-600">Tiene ${money(libre)} disponible: no se puede bloquear más.</p>
+                        )}
+                        {escrito !== null && escrito + 0.009 < inicialConAhorro && (
+                          <p className="mt-2 text-xs text-rose-600">Pone ${money(inicialConAhorro)} de inicial con ahorro: hay que bloquear por lo menos eso.</p>
+                        )}
+                        {escrito !== null && escrito + 0.009 < Math.min(automatico, libre) && escrito <= libre && (
+                          <p className="mt-2 text-xs text-amber-800">Lo que no cubra su ahorro lo tienen que respaldar los fiadores.</p>
+                        )}
+                      </>
+                    )}
+                    <label className={`${labelClass} mt-3 block`}>
+                      <span className="mb-1.5 block">Bolívares a entregar (contabilidad transfiere; va en el pagaré)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={entregaBs}
+                        onChange={(e) => setEntregaBs(e.target.value)}
+                        placeholder={`${money(bsCalculado)} (a tasa ${money(simulacion.tasa_cambio)})`}
+                        className={controlClass}
+                      />
+                    </label>
+                  </div>
+                )
+              })()}
+
               {/* Fiadores: línea blanca no lleva, la respalda la inicial (03/12) */}
               {tipoElegido?.permite_fiadores === false || directoTrabajador ? (
                 <p className="rounded-lg bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
@@ -1406,6 +1511,22 @@ export default function PrestamosPage() {
                         </label>
                       )}
                     </div>
+                    <label className={`${labelClass} mt-3 block`}>
+                      <span className="mb-1.5 block">Bolívares a entregar (va en el pagaré)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={aprobEntregaBs}
+                        onChange={(e) => setAprobEntregaBs(e.target.value)}
+                        placeholder={
+                          detalle.monto_entrega_bs != null
+                            ? `${money(Number(detalle.monto_entrega_bs))} (lo escrito al solicitar)`
+                            : 'El monto a la tasa de la solicitud'
+                        }
+                        className={controlClass}
+                      />
+                    </label>
                     {puedeAprobar && (
                       <div className="mt-3 flex flex-wrap gap-2">
                         <Button onClick={() => void aprobar()} isLoading={aprobando}>

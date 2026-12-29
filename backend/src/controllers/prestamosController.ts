@@ -78,6 +78,10 @@ const crearPrestamoSchema = z.object({
   inicial_efectivo_bs: z.number().min(0).optional().default(0),
   // Aval de retiro del trabajador que lo respalda (04/12)
   aval_retiro_usd: z.number().min(0).optional().default(0),
+  // Cuánto bloquear del ahorro del socio, inicial incluida; vacío = automático (29/12)
+  bloqueo_ahorro_usd: z.number().min(0).optional().nullable(),
+  // Bolívares que transfiere contabilidad; vacío = el monto a la tasa del día
+  monto_entrega_bs: z.number().positive().max(100_000_000_000).optional().nullable(),
   observaciones: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -86,6 +90,8 @@ const aprobarPrestamoSchema = z.object({
   inicial_ahorro_usd: z.number().min(0).optional().default(0),
   inicial_efectivo_usd: z.number().min(0).optional().default(0),
   inicial_efectivo_bs: z.number().min(0).optional().default(0),
+  // El día de la reunión la tasa puede ser otra: se corrige lo que se entrega (29/12)
+  monto_entrega_bs: z.number().positive().max(100_000_000_000).optional().nullable(),
   observaciones: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -405,8 +411,11 @@ async function entregarPrestamo(
   // Lo que debe quedar respaldado: todo lo que debe, salvo gastos médicos del
   // socio no trabajador, que pide sólo el porcentaje guardado al otorgarlo (15/12)
   const exigido = redondear((financiado * Number(prestamo.porcentaje_respaldo)) / 100);
+  // Si la cooperativa escribió cuánto bloquear, no se pasa de eso (29/12)
+  const pedido = prestamo.bloqueo_pedido_usd === null ? null : Number(prestamo.bloqueo_pedido_usd);
+  const tope = pedido === null ? libre : Math.min(libre, pedido);
   const garantiaPropia = prestamo.tipo_prestamo.permite_fiadores
-    ? redondear(Math.max(0, Math.min(libre - ahorroAplicado, exigido - ahorroAplicado - aval)))
+    ? redondear(Math.max(0, Math.min(tope - ahorroAplicado, exigido - ahorroAplicado - aval)))
     : 0;
   await bloquearAhorro(tx, prestamo.socio_id, redondear(ahorroAplicado + garantiaPropia), tasaCambio, 'socio', divisas);
 
@@ -694,7 +703,22 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
         `El socio tiene $${ahorroPropio} de ahorro libre y no alcanza para poner $${inicialConAhorro} de inicial`
       );
     }
-    const ahorroDisponible = redondear(Math.max(0, ahorroPropio));
+    // Lo que la cooperativa decide bloquear de su ahorro (29/12). Si es menos
+    // de lo que tiene, lo que falte lo cubren los fiadores.
+    const pedido = datos.bloqueo_ahorro_usd == null ? null : redondear(datos.bloqueo_ahorro_usd);
+    if (pedido !== null) {
+      if (pedido > ahorroPropio + 0.009) {
+        throw new BadRequestError(
+          `El socio tiene $${ahorroPropio} de ahorro libre${divisas ? ' en divisas' : ''} y se quieren bloquear $${pedido}`
+        );
+      }
+      if (!tipo.sin_inicial && pedido + 0.009 < inicialConAhorro) {
+        throw new BadRequestError(
+          `Se ponen $${inicialConAhorro} de inicial con ahorro: hay que bloquear por lo menos eso (se escribió $${pedido})`
+        );
+      }
+    }
+    const ahorroDisponible = redondear(Math.max(0, pedido === null ? ahorroPropio : Math.min(pedido, ahorroPropio)));
     // El aval de retiro respalda como el ahorro; al trabajador en gastos
     // médicos no se le pide fianza
     const respaldoExigido = redondear((condiciones.financiado_usd * porcentajeRespaldo) / 100);
@@ -767,6 +791,8 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
           inicial_usd: condiciones.inicial_usd,
           aval_retiro_usd: aval,
           porcentaje_respaldo: porcentajeRespaldo,
+          bloqueo_pedido_usd: pedido,
+          monto_entrega_bs: datos.monto_entrega_bs ?? null,
           estado: requiereAprobacion ? 'solicitado' : 'activo',
           fecha_solicitud: hoyDia(),
           fecha_desembolso: fechaEntrega,
@@ -836,6 +862,8 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
           inicial_usd: condiciones.inicial_usd,
           ahorro_propio_usd: ahorroPropio,
           falta_cubrir_usd: faltante,
+          bloqueo_pedido_usd: pedido,
+          monto_entrega_bs: datos.monto_entrega_bs ?? null,
           estado: requiereAprobacion ? 'solicitado' : 'activo',
         },
       });
@@ -913,6 +941,7 @@ export const aprobarPrestamo = async (req: Request, res: Response): Promise<void
         data: {
           fecha_aprobacion: hoyDia(),
           aprobado_por: req.user!.userId,
+          ...(datos.monto_entrega_bs ? { monto_entrega_bs: datos.monto_entrega_bs } : {}),
           ...(datos.observaciones ? { observaciones_aprobacion: datos.observaciones } : {}),
         },
       });

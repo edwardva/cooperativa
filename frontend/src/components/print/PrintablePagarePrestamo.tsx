@@ -47,6 +47,10 @@ export const PrintablePagarePrestamo = ({ prestamo, vistaPrevia = false, onCerra
   const inicial = Number(prestamo.inicial_usd ?? 0)
   const inicialAhorro = Number(prestamo.inicial_ahorro_usd ?? 0)
   const aval = Number(prestamo.aval_retiro_usd ?? 0)
+  // Lo que contabilidad transfiere en bolívares, también si el préstamo es en
+  // divisas (29/12): lo escrito o, si no, el monto a la tasa del día
+  const entregaBs = prestamo.monto_entrega_bs != null ? Number(prestamo.monto_entrega_bs) : tasa > 0 ? monto * tasa : null
+  const garantiaAhorro = Number(prestamo.garantia_propia_usd ?? 0)
   const deudor = prestamo.resumen.monto_deudor_usd ?? monto - inicial
   const cuotas = prestamo.cantidad_cuotas ?? prestamo.plan_pagos.length
   const dias = prestamo.dias_por_cuota ?? 21
@@ -82,7 +86,7 @@ export const PrintablePagarePrestamo = ({ prestamo, vistaPrevia = false, onCerra
               <div className="text-base font-bold">PAGARÉ N° {prestamo.numero_prestamo}</div>
               <div>
                 MONTO: <span className="font-semibold">{usd(monto)}</span>
-                {!enDivisas && tasa > 0 && ` (${bs(monto * tasa)})`}
+                {entregaBs !== null && ` (${bs(entregaBs)})`}
               </div>
               <div>Fecha: {fecha(prestamo.fecha_desembolso ?? prestamo.fecha_solicitud)}</div>
             </div>
@@ -125,6 +129,25 @@ export const PrintablePagarePrestamo = ({ prestamo, vistaPrevia = false, onCerra
               <th>Monto deudor (en cuotas)</th>
               <td className="font-semibold">{usd(deudor)}</td>
             </tr>
+            {entregaBs !== null && (
+              <tr>
+                <th>Se entrega en bolívares</th>
+                <td colSpan={3} className="font-semibold">
+                  {bs(entregaBs)}
+                  {tasa > 0 && prestamo.monto_entrega_bs == null && (
+                    <span className="font-normal"> ({usd(monto)} a tasa {tasa.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })})</span>
+                  )}
+                </td>
+              </tr>
+            )}
+            {garantiaAhorro > 0 && (
+              <tr>
+                <th>Ahorro bloqueado</th>
+                <td colSpan={3}>
+                  {usd(garantiaAhorro)} de su ahorro en {enDivisas ? 'divisas' : 'bolívares'} respaldan este préstamo
+                </td>
+              </tr>
+            )}
             {aval > 0 && (
               <tr>
                 <th>Aval de retiro</th>

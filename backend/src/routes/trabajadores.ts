@@ -11,6 +11,8 @@ import {
   actualizarTrabajador,
   trasladarTrabajador,
   retirarTrabajador,
+  listarMontosTriunfo,
+  actualizarMontosTrabajadorTriunfo,
 } from '../controllers/trabajadoresController';
 import { authenticate } from '../middleware/authenticate';
 import { authorize } from '../middleware/authorize';
@@ -18,6 +20,12 @@ import { authorize } from '../middleware/authorize';
 const router = Router();
 
 router.use(authenticate);
+
+// Antes de '/:id': "triunfo" no es un id
+/** Ahorro, aval de retiro y deuda de los socios trabajadores de El Triunfo (29/12) */
+router.get('/triunfo/montos', authorize('trabajadores', 'read'), listarMontosTriunfo);
+/** Lo que informa contabilidad: saldos de sus cuentas y aval de retiro */
+router.put('/triunfo/:socioId/montos', authorize('trabajadores', 'update'), actualizarMontosTrabajadorTriunfo);
 
 /** GET /api/trabajadores?tipo=&feria_id=&estado=&busqueda=&ingreso_desde=&ingreso_hasta= */
 router.get('/', authorize('trabajadores', 'read'), listarTrabajadores);

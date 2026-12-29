@@ -73,7 +73,7 @@ const PANTALLAS: Pantalla[] = [
   { patron: '/tableros', titulo: 'Tableros', Componente: TablerosPage },
   { patron: '/socios', titulo: 'Socios', Componente: SociosPage },
   { patron: '/ficha/:id', titulo: 'Ficha', Componente: PersonaFichaPage },
-  { patron: '/trabajadores', titulo: 'Trabajadores', Componente: TrabajadoresPage },
+  { patron: '/trabajadores', titulo: 'Socio trabajador', Componente: TrabajadoresPage },
   { patron: '/ahorro', titulo: 'Ahorro', Componente: AhorroPage },
   { patron: '/prestamos', titulo: 'Préstamos', Componente: PrestamosPage },
   { patron: '/colecta/reportes', titulo: 'Reportes Colecta', Componente: ColectaReportesPage },
