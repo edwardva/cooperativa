@@ -91,10 +91,10 @@ export const ajustarGarantias = async (
     where: { id: prestamoId },
     include: {
       fiadores: { where: { estado: 'activo' }, orderBy: [{ orden: 'asc' }, { id: 'asc' }] },
-      tipo_prestamo: { select: { respaldo_divisas: true } },
     },
   });
-  const divisas = prestamo.tipo_prestamo.respaldo_divisas;
+  // La moneda del respaldo es la del préstamo, guardada al crearlo
+  const divisas = prestamo.respaldo_divisas;
   const saldado = prestamo.estado === 'saldado';
   const propia = Number(prestamo.garantia_propia_usd);
   // El ahorro que puso como inicial queda bloqueado y también respalda la

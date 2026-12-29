@@ -345,7 +345,8 @@ async function entregarPrestamo(
   const monto = Number(prestamo.monto_original_usd);
   // El aval de retiro respalda como el ahorro: no se descuenta (04/12)
   const aval = Number(prestamo.aval_retiro_usd);
-  const divisas = prestamo.tipo_prestamo.respaldo_divisas;
+  // La del préstamo, no la del tipo: el tipo puede haber cambiado después
+  const divisas = prestamo.respaldo_divisas;
   const sinInicial = prestamo.tipo_prestamo.sin_inicial;
   const base = condicionesDelMonto(monto, {
     sinMaximo: prestamo.tipo_prestamo.sin_monto_maximo,
@@ -792,7 +793,11 @@ export const crearPrestamo = async (req: Request, res: Response): Promise<void> 
           aval_retiro_usd: aval,
           porcentaje_respaldo: porcentajeRespaldo,
           bloqueo_pedido_usd: pedido,
-          monto_entrega_bs: datos.monto_entrega_bs ?? null,
+          // Con qué ahorro se respalda queda en el préstamo: si después cambia el
+          // tipo (Efectivo pasó a divisas el 29/12), se libera de la cuenta correcta
+          respaldo_divisas: divisas,
+          // El de divisas se entrega en divisas, en físico (29/12): sin bolívares
+          monto_entrega_bs: tipo.moneda === 'USD' ? null : (datos.monto_entrega_bs ?? null),
           estado: requiereAprobacion ? 'solicitado' : 'activo',
           fecha_solicitud: hoyDia(),
           fecha_desembolso: fechaEntrega,
@@ -941,7 +946,7 @@ export const aprobarPrestamo = async (req: Request, res: Response): Promise<void
         data: {
           fecha_aprobacion: hoyDia(),
           aprobado_por: req.user!.userId,
-          ...(datos.monto_entrega_bs ? { monto_entrega_bs: datos.monto_entrega_bs } : {}),
+          ...(datos.monto_entrega_bs && prestamo.tipo_prestamo.moneda !== 'USD' ? { monto_entrega_bs: datos.monto_entrega_bs } : {}),
           ...(datos.observaciones ? { observaciones_aprobacion: datos.observaciones } : {}),
         },
       });
@@ -998,7 +1003,7 @@ export const rechazarPrestamo = async (req: Request, res: Response): Promise<voi
     await prisma.$transaction(async (tx) => {
       const prestamo = await tx.prestamo.findUnique({
         where: { id },
-        include: { fiadores: true, tipo_prestamo: { select: { respaldo_divisas: true } } },
+        include: { fiadores: true },
       });
       if (!prestamo) throw new NotFoundError('Préstamo no encontrado');
       await bloquearSocios(tx, [prestamo.socio_id, ...prestamo.fiadores.map((f) => f.socio_id)]);
@@ -1013,14 +1018,14 @@ export const rechazarPrestamo = async (req: Request, res: Response): Promise<voi
       if (propio > 0) {
         liberados.push({
           socio_id: prestamo.socio_id,
-          usd: await desbloquearAhorro(tx, prestamo.socio_id, propio, tasaCambio, prestamo.tipo_prestamo.respaldo_divisas),
+          usd: await desbloquearAhorro(tx, prestamo.socio_id, propio, tasaCambio, prestamo.respaldo_divisas),
         });
       }
       for (const fiador of prestamo.fiadores) {
         const bloqueado = Number(fiador.monto_bloqueado_usd);
         const usd =
           bloqueado > 0
-            ? await desbloquearAhorro(tx, fiador.socio_id, bloqueado, tasaCambio, prestamo.tipo_prestamo.respaldo_divisas)
+            ? await desbloquearAhorro(tx, fiador.socio_id, bloqueado, tasaCambio, prestamo.respaldo_divisas)
             : 0;
         await tx.fiador.update({
           where: { id: fiador.id },

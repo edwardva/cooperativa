@@ -348,6 +348,15 @@ export const reactivarSocioRetirado = async (id: number, motivo: string): Promis
 /**
  * Actualizar únicamente el código de programas sociales de un socio
  */
+/**
+ * Marcar al socio como trabajador de El Triunfo (sólo marca).
+ * Lo puede hacer el cajero (socios:marcar_trabajador, acuerdo del 29/12/2026).
+ */
+export const marcarTrabajadorTriunfo = async (id: number): Promise<SingleResponse<Socio>> => {
+  const response = await apiClient.patch(`/socios/${id}/trabajador-triunfo`)
+  return response.data
+}
+
 export const actualizarCodigoSocial = async (
   id: number,
   codigo_social: string

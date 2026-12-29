@@ -843,6 +843,9 @@ model Prestamo {
   numero_prestamo     String  @unique @db.VarChar(20)
   monto_original_usd  Decimal @db.Decimal(12, 2)
   monto_original_bs   Decimal @db.Decimal(12, 2)
+  /// Si lo respalda el ahorro en divisas (true) o en bolívares. Se copia del
+  /// tipo al crearlo y no cambia: así se libera de la misma cuenta que se bloqueó.
+  respaldo_divisas    Boolean @default(false)
   tasa_cambio_inicial Decimal @db.Decimal(10, 4)
   tasa_interes        Decimal @db.Decimal(5, 2)
   plazo_semanas       Int

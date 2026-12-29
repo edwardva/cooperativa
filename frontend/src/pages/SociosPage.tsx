@@ -284,6 +284,9 @@ export const SociosPage = () => {
   const puedeCrear = hasPermission('socios', 'create')
   const puedeModificar = hasPermission('socios', 'update')
   const puedeRegistrarTrabajador = hasPermission('trabajadores', 'create')
+  // El cajero puede marcar a un socio como trabajador de El Triunfo (acuerdo
+  // del 29/12/2026); quitar la marca sigue siendo de quien puede modificar
+  const puedeMarcarTrabajador = hasPermission('socios', 'marcar_trabajador')
   // Devolver un retirado a activo (p. ej. faltó dos años a la asamblea y la
   // oficina acepta sus motivos): sólo el administrador
   const puedeReactivarRetirado = hasPermission('socios', 'reactivar_retirado')
@@ -713,7 +716,12 @@ export const SociosPage = () => {
     }
     setGuardandoTriunfo(true)
     try {
-      await sociosService.actualizarSocio(socio.id, { es_trabajador_triunfo: valor })
+      // Sin socios:update (el cajero) se usa el endpoint que sólo marca
+      if (valor && !puedeModificar) {
+        await sociosService.marcarTrabajadorTriunfo(socio.id)
+      } else {
+        await sociosService.actualizarSocio(socio.id, { es_trabajador_triunfo: valor })
+      }
       const marcar = (s: Socio) => (s.id === socio.id ? { ...s, es_trabajador_triunfo: valor } : s)
       setSocios((lista) => lista.map(marcar))
       setSocioDetalle((actual) => (actual ? marcar(actual) : actual))
@@ -2258,7 +2266,10 @@ export const SociosPage = () => {
                     <dt className="text-xs uppercase tracking-wider text-neutral-500">Trabajador de El Triunfo</dt>
                     <dd className="mt-1 flex flex-wrap items-center gap-2 text-sm text-neutral-700">
                       {socioDetalle.es_trabajador_triunfo ? <DistintivoTrabajadorTriunfo /> : 'No'}
-                      {puedeModificar && (
+                      {(puedeModificar ||
+                        (puedeMarcarTrabajador &&
+                          !socioDetalle.es_trabajador_triunfo &&
+                          socioDetalle.estado !== 'retirado')) && (
                         <button
                           type="button"
                           disabled={guardandoTriunfo}

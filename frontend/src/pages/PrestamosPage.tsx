@@ -368,7 +368,8 @@ export default function PrestamosPage() {
         inicial_efectivo_bs: sinInicial || tipoElegido?.moneda === 'USD' ? 0 : parseFloat(inicialBs) || 0,
         aval_retiro_usd: usaAval ? parseFloat(avalUsado) || 0 : 0,
         bloqueo_ahorro_usd: bloqueoAhorro.trim() === '' ? null : parseFloat(bloqueoAhorro) || 0,
-        monto_entrega_bs: parseFloat(entregaBs) > 0 ? parseFloat(entregaBs) : null,
+        // El de divisas se entrega en divisas, en físico (29/12): no lleva bolívares
+        monto_entrega_bs: tipoElegido?.moneda !== 'USD' && parseFloat(entregaBs) > 0 ? parseFloat(entregaBs) : null,
         // Línea blanca no lleva fiadores, ni el trabajador en gastos médicos
         ...(tipoElegido?.permite_fiadores === false || directoTrabajador ? { fiadores: [] } : {}),
       })
@@ -401,7 +402,7 @@ export default function PrestamosPage() {
         inicial_efectivo_usd:
           detalle.tipo_prestamo.sin_inicial || detalle.tipo_prestamo.moneda !== 'USD' ? 0 : parseFloat(aprobInicialEfectivo) || 0,
         inicial_efectivo_bs: detalle.tipo_prestamo.sin_inicial || detalle.tipo_prestamo.moneda === 'USD' ? 0 : parseFloat(aprobInicialBs) || 0,
-        monto_entrega_bs: parseFloat(aprobEntregaBs) > 0 ? parseFloat(aprobEntregaBs) : null,
+        monto_entrega_bs: detalle.tipo_prestamo.moneda !== 'USD' && parseFloat(aprobEntregaBs) > 0 ? parseFloat(aprobEntregaBs) : null,
       })
       if (!r.success) throw new Error('No fue posible aprobar el prestamo')
       setDetalle(r.data)
@@ -1165,18 +1166,29 @@ export default function PrestamosPage() {
                         )}
                       </>
                     )}
-                    <label className={`${labelClass} mt-3 block`}>
-                      <span className="mb-1.5 block">Bolívares a entregar (contabilidad transfiere; va en el pagaré)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={entregaBs}
-                        onChange={(e) => setEntregaBs(e.target.value)}
-                        placeholder={`${money(bsCalculado)} (a tasa ${money(simulacion.tasa_cambio)})`}
-                        className={controlClass}
-                      />
-                    </label>
+                    {tipoElegido?.moneda === 'USD' ? (
+                      // En divisas se entrega el dinero en físico (29/12); línea
+                      // blanca entrega el producto y no lleva esta línea
+                      tipoElegido.sin_inicial && (
+                        <p className="mt-3 rounded-lg bg-white px-3 py-2 text-sm text-neutral-700">
+                          Se entrega en <span className="font-semibold">divisas, en físico</span>: ${money(simulacion.monto_usd)}. No lleva
+                          bolívares.
+                        </p>
+                      )
+                    ) : (
+                      <label className={`${labelClass} mt-3 block`}>
+                        <span className="mb-1.5 block">Bolívares a entregar (contabilidad transfiere; va en el pagaré)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={entregaBs}
+                          onChange={(e) => setEntregaBs(e.target.value)}
+                          placeholder={`${money(bsCalculado)} (a tasa ${money(simulacion.tasa_cambio)})`}
+                          className={controlClass}
+                        />
+                      </label>
+                    )}
                   </div>
                 )
               })()}
@@ -1511,6 +1523,7 @@ export default function PrestamosPage() {
                         </label>
                       )}
                     </div>
+                    {detalle.tipo_prestamo.moneda !== 'USD' && (
                     <label className={`${labelClass} mt-3 block`}>
                       <span className="mb-1.5 block">Bolívares a entregar (va en el pagaré)</span>
                       <input
@@ -1527,6 +1540,7 @@ export default function PrestamosPage() {
                         className={controlClass}
                       />
                     </label>
+                    )}
                     {puedeAprobar && (
                       <div className="mt-3 flex flex-wrap gap-2">
                         <Button onClick={() => void aprobar()} isLoading={aprobando}>

@@ -7,6 +7,7 @@ import {
   crearSocio,
   actualizarSocio,
   actualizarCodigoSocial,
+  marcarTrabajadorTriunfo,
   retirarSocio,
   reactivarSocioRetirado,
   obtenerBeneficiarios,
@@ -141,6 +142,18 @@ router.patch(
   '/:id/codigo-social',
   authorize('socios', 'update'),
   actualizarCodigoSocial
+);
+
+/**
+ * PATCH /api/socios/:id/trabajador-triunfo
+ * Marcar al socio como trabajador de El Triunfo (sólo marca, no desmarca).
+ * Permisos: socios:marcar_trabajador (cajero y admin). Quitar la marca va por
+ * PUT /:id con socios:update, porque además desactiva a sus familiares del Fondo.
+ */
+router.patch(
+  '/:id/trabajador-triunfo',
+  authorize('socios', 'marcar_trabajador'),
+  marcarTrabajadorTriunfo
 );
 
 /**
