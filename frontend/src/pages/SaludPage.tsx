@@ -1600,7 +1600,7 @@ const handleSort = (field: string) => {
             <div>
               <p className="text-sm font-medium text-neutral-600">Próximos a Suspender</p>
               <p className="text-2xl font-bold text-rose-600 mt-1">{estadisticas.proximos_suspender.toLocaleString()}</p>
-              <p className="text-xs text-neutral-500 mt-1">≥ 10 semanas sin pago</p>
+              <p className="text-xs text-neutral-500 mt-1">≥ 5 semanas sin pago</p>
             </div>
             <div className="w-10 h-10 bg-rose-100 rounded-full flex items-center justify-center">
               <AlertTriangle className="w-5 h-5 text-rose-600" />
@@ -1861,7 +1861,7 @@ const handleSort = (field: string) => {
                       <p className="truncate text-xs text-neutral-500">{acuerdo.beneficiario.cedula}</p>
                     </td>
                     <td className="px-3 py-3 whitespace-nowrap text-center">
-                      {acuerdo.semanas_sin_pago >= 10 ? (
+                      {acuerdo.semanas_sin_pago >= 5 ? (
                         <Badge variant="error">{acuerdo.semanas_sin_pago}</Badge>
                       ) : acuerdo.semanas_sin_pago > 0 ? (
                         <Badge variant="warning">{acuerdo.semanas_sin_pago}</Badge>
