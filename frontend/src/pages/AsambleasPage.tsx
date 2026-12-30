@@ -83,6 +83,9 @@ export default function AsambleasPage() {
   const alEnter = useEnterNavigation()
   const { hasPermission } = usePermissions()
   const puedeEscribir = hasPermission('asambleas', 'create')
+  // Editar pide su propio permiso en el servidor: el cajero crea y pasa lista,
+  // pero no edita (sin esto veía el botón y al guardar le daba error)
+  const puedeEditar = hasPermission('asambleas', 'update')
   const puedeEliminar = hasPermission('asambleas', 'delete')
 
   // ============================================
@@ -540,7 +543,7 @@ export default function AsambleasPage() {
                             <UserCheck className="h-4 w-4" />
                             Pasar lista
                           </Button>
-                          {puedeEscribir && (
+                          {puedeEditar && (
                             <button
                               onClick={() => abrirModalEditar(asamblea)}
                               className="rounded-lg p-2 text-neutral-500 transition hover:bg-neutral-100 hover:text-primary-600"

@@ -399,7 +399,7 @@ export default function PersonaFichaPage() {
                 </tr>
               ))}
             </Tabla>
-            <p className="text-xs text-neutral-500">La suspension y reactivacion del socio (regla de la semana 41) se agrega en el Sprint F.</p>
+            <p className="text-xs text-neutral-500">Las suspensiones y retiros del socio por atraso se ven en Morosidad → Historial.</p>
           </Card>
           <Card className="space-y-3 p-5">
             <p className="text-sm font-semibold text-neutral-800">Cambios registrados en sus expedientes</p>

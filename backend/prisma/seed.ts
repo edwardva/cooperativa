@@ -455,10 +455,10 @@ async function main() {
 
   await prisma.parametroSistema.upsert({
     where: { clave: 'SEMANAS_SUSPENSION_SALUD' },
-    update: { valor: '11' },
+    update: { valor: '6' },
     create: {
       clave: 'SEMANAS_SUSPENSION_SALUD',
-      valor: '11',
+      valor: '6',
       descripcion: 'Semanas sin pago para suspender servicio de salud',
       tipo_dato: 'number',
     },

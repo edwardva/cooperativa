@@ -34,9 +34,11 @@ import {
   motivoEdadBeneficiarioFuneraria,
 } from '../utils/miembrosFuneraria';
 
-// REGLA DE NEGOCIO: Suspensión automática a las 11 semanas sin pago
-const SEMANAS_LIMITE_SUSPENSION = 11;
-const SEMANAS_ALERTA_PROXIMO_SUSPENDER = 10;
+// REGLA DE NEGOCIO (confirmada 29/12): la suspensión va en 2 etapas, 6 y 11
+// semanas (morosidadService), y la primera ya alcanza a salud y funeraria.
+// Antes salud decía 11 aquí y 6 en Parámetros; ahora igual que funeraria.
+const SEMANAS_LIMITE_SUSPENSION = 6;
+const SEMANAS_ALERTA_PROXIMO_SUSPENDER = 5;
 // REGLA DE NEGOCIO (02/12): igual que en Funeraria, máximo 8 beneficiarios por
 // acuerdo de salud (9 personas con el titular); ver utils/miembrosSalud.ts.
 // Salud NO tiene límite de edad (el de 75 años es solo de Funeraria).

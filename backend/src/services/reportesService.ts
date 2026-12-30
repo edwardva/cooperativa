@@ -490,8 +490,8 @@ export const generarReporteSaludSuspendidos = async (formato: 'pdf' | 'excel') =
 // SEMANAS_ALERTA_PROXIMO_SUSPENDER en saludController.ts (misma regla,
 // capas distintas: el controller la usa para las estadísticas y el listado
 // en pantalla, este service para el Excel).
-const SEMANAS_LIMITE_SUSPENSION_SALUD = 11;
-const SEMANAS_ALERTA_PROXIMO_SUSPENDER_SALUD = 10;
+const SEMANAS_LIMITE_SUSPENSION_SALUD = 6;
+const SEMANAS_ALERTA_PROXIMO_SUSPENDER_SALUD = 5;
 
 type TipoListadoSalud = 'activos' | 'suspendidos' | 'proximos_suspender';
 
